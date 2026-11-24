@@ -65,4 +65,5 @@ void aga_load_registers(aga_t *a, const uint16_t *regs)
     a->nchanges = 0;
     pf_start_line(a);
     cop_start_line(a);
+    beam_publish(a);
 }

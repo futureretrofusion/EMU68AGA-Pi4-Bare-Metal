@@ -235,6 +235,8 @@ typedef struct playfield {
     int      line_delayoffset;    /* UAE delay offset for unaligned fetch starts (lores px) */
 } playfield_t;
 
+void beam_publish(aga_t *a); /* called with chipset writer lock */
+
 struct aga {
     aga_config_t cfg;
     aga_hooks_t  hooks;
@@ -245,6 +247,7 @@ struct aga {
 
     /* beam */
     int hpos, vpos, lof, maxhpos, maxvpos, ntsc;
+    uint32_t beam_word; /* atomic R148 snapshot: position, field and timing flags */
     int lol;                    /* this line is a long one (NTSC, 228 cck): maxhpos includes it */
     int ntsc_strap;             /* the Alice's PAL/NTSC strap, VPOSR's ID: cfg.ntsc at the reset */
     int vblank_end;

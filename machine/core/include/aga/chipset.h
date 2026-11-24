@@ -251,6 +251,15 @@ const aga_slot_t *aga_dma_trace(const aga_t *a);
 /* Lock-free beam read: VPOSR/VHPOSR straight from vpos/hpos, no mutex. These
    are the hottest registers a game touches (every short delay is a beam wait),
    and serialising them against the chipset thread costs more than the read. */
+/* R148: independently selectable test-candidate beam path. */
+#ifndef FRF_R148_BEAM
+#define FRF_R148_BEAM 1
+#endif
+#ifndef FRF_R148_BEAM_PACING
+#define FRF_R148_BEAM_PACING 1
+#endif
+uint32_t aga_beam_word(const aga_t *a);
+uint32_t aga_beam_value(const aga_t *a, uint32_t bw, uint32_t reg, int size, uint32_t add_cck, int same_line);
 int      aga_is_beam_reg(uint32_t reg);
 uint32_t aga_peek_beam(const aga_t *a, uint32_t reg, int size);
 /* same, plus the colour clocks elapsed since the chipset thread last stepped,

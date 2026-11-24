@@ -2007,6 +2007,29 @@ int aga_trap_read(uint64_t far, int size, uint64_t *value, uint64_t *value2)
     /* The beam registers bypass the mutex - see aga_peek_beam. They are 90% of
        all reads a game makes, and locking them saturated the machine. */
     if (aga_is_beam_reg(reg)) {
+#if FRF_R148_BEAM
+        uint64_t tpc = ticks_per_cck, add = 0;
+#if FRF_R148_BEAM_PACING
+        /* Exact mode keeps its previous unpaced behaviour. One guest CPU
+           reads the trap registers; do not hold the chipset mutex here. */
+        static uint64_t beam_read_t;
+        if (aga_beam_mode != 1 && tpc) {
+            uint64_t now, due = beam_read_t + 2 * tpc;
+            do __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(now)); while (now < due);
+            beam_read_t = now;
+        }
+#endif
+        uint32_t bw = aga_beam_word(aga);
+        uint64_t base = beam_tick;
+        if (tpc && aga_beam_mode != 1) {
+            uint64_t now;
+            __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(now));
+            if (now > base) add = (now - base) / tpc;
+            uint64_t limit = aga_beam_mode == 2 ? 0xffff : BEAM_LEAD_CCK;
+            if (add > limit) add = limit;
+        }
+        *value = aga_beam_value(aga, bw, reg, size, (uint32_t)add, aga_beam_mode != 2);
+#else
         uint64_t tpc = ticks_per_cck, base = beam_tick, add = 0;
         if (tpc) {
             uint64_t now;
@@ -2039,6 +2062,7 @@ int aga_trap_read(uint64_t far, int size, uint64_t *value, uint64_t *value2)
             }
         }
         *value = aga_peek_beam_at(aga, reg, size, (uint32_t)add);
+#endif
         aga_diag_beam_value((uint16_t)*value);   /* the values a raster wait keeps seeing */
 #ifdef AGA_PROBES
         /* A game that waits for one exact raster line does it in one of two
@@ -2079,13 +2103,21 @@ int aga_trap_read(uint64_t far, int size, uint64_t *value, uint64_t *value2)
                    interpolation lands on */
                 aga_diag_beam_byte((uint8_t)*value, gap, reg == 0x007);
             } else {
+                #if FRF_R148_BEAM
+                uint32_t both = aga_beam_value(aga, bw, VPOSR, 4, (uint32_t)add, aga_beam_mode != 2);
+#else
                 uint32_t both = aga_peek_beam_at(aga, VPOSR, 4, (uint32_t)add);
+#endif
                 pair_line0 = (((both >> 16) & 7) << 8) | ((both >> 8) & 0xFF);
                 pair_t0 = now2; pair_hi = (uint16_t)*value; pair_open = 1;
             }
             if (reg == 0x006 && pair_open) {
                 aga_diag_beam_line((uint16_t)(((pair_hi & 7) << 8) | (*value & 0xFF)), gap);
+                #if FRF_R148_BEAM
+                uint32_t both = aga_beam_value(aga, bw, VPOSR, 4, (uint32_t)add, aga_beam_mode != 2);
+#else
                 uint32_t both = aga_peek_beam_at(aga, VPOSR, 4, (uint32_t)add);
+#endif
                 uint32_t line_now = (((both >> 16) & 7) << 8) | ((both >> 8) & 0xFF);
                 aga_diag_inc(AGA_D_BEAM_PAIRS);
                 if (line_now != pair_line0) aga_diag_inc(AGA_D_BEAM_PAIR_SKIPS);
