@@ -24,6 +24,12 @@ static uint8_t frf_pi4_hid_has_id[8];
 static uint16_t frf_pi4_hid_vid[8],frf_pi4_hid_pid[8];
 /* Report protocol must be negotiated individually; never change keyboard. */
 static uint8_t frf_pi4_mouse_report_mode[8];
+/* Class-control fallback is per-interface: do not touch HP/other mice. */
+static uint8_t frf_pi4_mouse_3825_failed[8];
+static uint8_t frf_pi4_mouse_report_iface[8];
+volatile uint32_t frf_pi4_mouse_3825_good,frf_pi4_mouse_3825_bad;
+volatile uint32_t frf_pi4_mouse_3825_fallbacks;
+
 static uint8_t frf_pi4_hid_descriptor[512] __attribute__((aligned(64)));
 static uint8_t frf_pi4_find_report_id(const uint8_t *desc,unsigned len,unsigned proto)
 {
@@ -181,6 +187,8 @@ void frf_pi4_xhci_hid_main(void)
         frf_pi4_hid_report_id[j]=0u;
         frf_pi4_hid_has_id[j]=0u;
         frf_pi4_mouse_report_mode[j]=0u;
+        frf_pi4_mouse_3825_failed[j]=0u;
+        frf_pi4_mouse_report_iface[j]=0u;
         frf_pi4_hid_vid[j]=frf_pi4_hid_pid[j]=0u;
     }
 
@@ -205,30 +213,40 @@ void frf_pi4_xhci_hid_main(void)
                     frf_pi4_hid_report_id[i]=id;
                 }
             }
-            /* R145: do NOT change a working mouse's USB HID protocol
-             * during boot. R144 negotiated SET_PROTOCOL(report) here, then
-             * rejected report formats not covered by its parser, making
-             * the pointer completely unresponsive on real Pi4 hardware.
-             * The xHCI host already set boot protocol (0) on this interface.
-             * Retain proven button/X/Y behaviour first; if this mouse
-             * supplies a fourth signed wheel byte in boot protocol, the
-             * existing R144 NewMouse $7A/$7B CIA bridge still handles it.
-             *
-             * Report-mode experimentation is disabled in production until
-             * a per-device live fallback has been validated on hardware. */
+            /* R146-M3825: all ordinary mice stay in proven boot mode,
+             * including the original HP mouse. Exact 0000:3825 requires
+             * REPORT protocol: its 6-byte ID1 + packed 12-bit X/Y +
+             * signed wheel report cannot be represented by boot 3-byte.
+             * Validate full descriptor and bit decoding before switching.
+             * An invalid/truncated live report triggers fallback to boot. */
+            if(proto==2u && received==wanted && wanted==66u &&
+               frf_native_usb_mouse_3825_report_ready_for(i,vid,pid,
+                    frf_pi4_hid_descriptor,received)) {
+                if(frf_xhci_host_native_control(i,0x21u,0x0bu,1u,
+                       (uint16_t)iface,NULL,0u,0,NULL)) {
+                    frf_pi4_mouse_report_mode[i]=1u;
+                    frf_pi4_mouse_report_iface[i]=(uint8_t)iface;
+                    kprintf("[R146-3825] mouse slot%u: 6-byte ID1 report mode, packed X/Y + wheel ON\n",i);
+                } else {
+                    /* SET_PROTOCOL was rejected; boot pointer stays live.
+                     * The 3825 boot packet has no report ID. */
+                    frf_pi4_hid_has_id[i]=0u;
+                    kprintf("[R146-3825] slot%u report switch failed, boot pointer retained\n",i);
+                }
+            }
 #if defined(FRF_PI4_MOUSE_REPORT_PROTOCOL_EXPERIMENTAL)
-            if(proto==2u && received==wanted &&
+            else if(proto==2u && received==wanted &&
                frf_native_usb_mouse_set_descriptor_for(i,
                     frf_pi4_hid_descriptor,received) &&
                frf_xhci_host_native_control(i,0x21u,0x0bu,1u,
                     (uint16_t)iface,NULL,0u,0,NULL)) {
                 frf_pi4_mouse_report_mode[i]=1u;
+                frf_pi4_mouse_report_iface[i]=(uint8_t)iface;
                 kprintf("[R144-WHEEL] experimental mouse slot%u report protocol enabled\n",i);
             }
-#else
-            if(proto==2u)
-                kprintf("[R145-MOUSE] slot%u stay in proven boot protocol (4B wheel if available)\n",i);
 #endif
+            else if(proto==2u)
+                kprintf("[R145-MOUSE] slot%u stays in proven boot protocol\n",i);
             kprintf("[PI4-HID] slot%u VID:PID=%04x:%04x proto%u descriptor=%u reportID=%u\n",
                     i,vid,pid,proto,received,frf_pi4_hid_report_id[i]);
         }
@@ -357,14 +375,27 @@ void frf_pi4_xhci_hid_main(void)
             if(proto==2u && frf_pi4_mouse_report_mode[device]) {
                 uint8_t normal[4];
                 if(frf_native_usb_mouse_decode_for(device,report,got,normal)){
+                    frf_pi4_mouse_3825_failed[device]=0u;
+                    ++frf_pi4_mouse_3825_good;
                     for(unsigned j=0;j<4u;j++)report[j]=normal[j];
                     got=4u;
-                } else if(!frf_pi4_hid_has_id[device] && got==3u &&
-                          !(report[0]&0xf8u)) {
-                    /* A few boot mice accept report mode but keep sending
-                       three-byte boot packets. Preserve pointer/buttons. */
                 } else {
-                    /* Other composite report IDs aren't mouse movement. */
+                    ++frf_pi4_mouse_3825_bad;
+                    /* R146-M3825: never misinterpret six-byte packed report
+                     * as boot X/Y. Two rejected reports indicate device
+                     * rejected report-mode, changed descriptor or switched
+                     * format. Switch just that mouse back to boot mode.
+                     * Attempt control only after its IN TD completed. */
+                    if(frf_pi4_mouse_3825_failed[device]<3u)
+                        ++frf_pi4_mouse_3825_failed[device];
+                    if(frf_pi4_mouse_3825_failed[device]>=2u &&
+                       frf_xhci_host_native_control(device,0x21u,0x0bu,0u,
+                             frf_pi4_mouse_report_iface[device],NULL,0u,0,NULL)) {
+                        frf_pi4_mouse_report_mode[device]=0u;
+                        frf_pi4_hid_has_id[device]=0u;
+                        ++frf_pi4_mouse_3825_fallbacks;
+                        kprintf("[R146-3825] slot%u invalid reports: restored boot mouse\n",device);
+                    }
                     continue;
                 }
             } else if(frf_pi4_hid_has_id[device] && (proto==1u || proto==2u)) {

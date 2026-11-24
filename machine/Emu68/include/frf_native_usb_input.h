@@ -12,6 +12,10 @@ void frf_native_usb_mouse_report(const uint8_t *report, unsigned len);
 int frf_native_usb_mouse_set_descriptor_for(unsigned index,const uint8_t *desc,unsigned len);
 int frf_native_usb_mouse_decode_for(unsigned index,const uint8_t *bytes,unsigned len,
                                     uint8_t normalized[4]);
+/* R146-M3825: validate exact 0000:3825 descriptor before opting into
+   6-byte mouse report mode. Every other mouse remains in boot protocol. */
+int frf_native_usb_mouse_3825_report_ready_for(unsigned index,
+             uint32_t vid,uint32_t pid,const uint8_t *desc,unsigned len);
 extern volatile uint32_t frf_r144_wheel_up,frf_r144_wheel_down;
 extern volatile uint32_t frf_r144_wheel_last,frf_r144_wheel_reports;
 void frf_native_usb_pad_update(int x, int y, unsigned buttons, int hat);

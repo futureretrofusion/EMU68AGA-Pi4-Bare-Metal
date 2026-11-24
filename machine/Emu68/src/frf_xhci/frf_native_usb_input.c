@@ -275,6 +275,38 @@ int frf_native_usb_mouse_decode_for(unsigned index,const uint8_t *bytes,unsigned
     normalized[3]=(uint8_t)(int8_t)wheel;
     return 1;
 }
+/* R146-M3825: observed actual Studio Main device 0000:3825 (Nov 24).
+ * HID Report ID 1, three button bits, X/Y as packed signed 12-bit
+ * relative values, and 8-bit signed wheel: six bytes on the wire.
+ *
+ * The R145 boot-protocol fallback intentionally keeps every OTHER
+ * mouse untouched. Never switch on VID/PID alone: verify the full live
+ * descriptor and the decoder's exact expected bit mapping first.
+ * A different clone reusing vendor 0000/product 3825 stays on boot. */
+int frf_native_usb_mouse_3825_report_ready_for(unsigned index,
+       uint32_t vid,uint32_t pid,const uint8_t *desc,unsigned len)
+{
+    static const uint8_t exact_desc[66]={
+        0x05u, 0x01u, 0x09u, 0x02u, 0xa1u, 0x01u, 0x85u, 0x01u, 0x09u, 0x01u, 0xa1u, 0x00u,
+        0x05u, 0x09u, 0x19u, 0x01u, 0x29u, 0x03u, 0x15u, 0x00u, 0x25u, 0x01u, 0x95u, 0x03u,
+        0x75u, 0x01u, 0x81u, 0x02u, 0x95u, 0x01u, 0x75u, 0x05u, 0x81u, 0x01u, 0x05u, 0x01u,
+        0x09u, 0x30u, 0x09u, 0x31u, 0x16u, 0x00u, 0xf8u, 0x26u, 0xffu, 0x07u, 0x75u, 0x0cu,
+        0x95u, 0x02u, 0x81u, 0x06u, 0x09u, 0x38u, 0x15u, 0x81u, 0x25u, 0x7fu, 0x75u, 0x08u,
+        0x95u, 0x01u, 0x81u, 0x06u, 0xc0u, 0xc0u
+    };
+    if(vid!=0u || pid!=0x3825u || !desc ||
+       len!=sizeof exact_desc || index>=8u)return 0;
+    for(unsigned i=0;i<sizeof exact_desc;i++)
+        if(desc[i]!=exact_desc[i])return 0;
+    if(!frf_native_usb_mouse_set_descriptor_for(index,desc,len))return 0;
+    /* Synthetic Report ID 1, L+R, X+25, Y-13, wheel +1;
+       X/Y packed as 0xff3019 (little-endian 24-bit). */
+    static const uint8_t probe[6]={1u,3u,0x19u,0x30u,0xffu,1u};
+    uint8_t n[4]={0u};
+    return frf_native_usb_mouse_decode_for(index,probe,sizeof probe,n) &&
+           n[0]==3u && (int8_t)n[1]==25 && (int8_t)n[2]==-13 &&
+           (int8_t)n[3]==1;
+}
 /* R144 NewMouse compatible CIA raw-key bridge. The NewMouse wheel
    assignments are 0x7A (up) and 0x7B (down); each detent is a
    make+break pair. These enter the existing CPU1->CPU3 virtual CIA
