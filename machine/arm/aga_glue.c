@@ -3546,6 +3546,12 @@ void aga_machine_reset(void)
     for (int i = 0; i < 4; i++) aga_custom_wput(aga, 0x1F4 + 2 * i, win[i]);
     aga_custom_wput(aga, 0x1F2, ctrl);        /* keep the fullscreen/windowed choice */
     unlock();
+    /* R147 (AGA-STORM 1.118-2): aga_reset() zeroes the core IPL state
+       without triggering its ipl_changed hook. Publish the new zero
+       explicitly after releasing the chipset lock: otherwise an old
+       pending VERTB level-3 can stay latched in Emu68 across a 68k RESET
+       and Kickstart can get stuck re-entering an unacknowledgeable IRQ. */
+    emu68_set_aga_ipl(0);
     key_ctrl = 0;
     kprintf("[AGA] machine reset on the virtual chipset (ctrl %04x)\n", ctrl);
 }

@@ -261,15 +261,21 @@ static const uint8_t intlevel[15] = {
     4, 4, 4, 4,        /* AUD0..3 */
     5, 5,              /* RBF DSKSYN */
     6,                 /* EXTER */
-    0
+    6                  /* R147 (AGA-STORM 1.122-1): INTREQ bit 14 can
+                          itself request level 6, provided INTENA bit 14
+                          and the master enable are set. Some AGA games
+                          (e.g. Marvin's Marvellous Adventure) depend
+                          on this source. */
 };
 
 void aga_update_ipl(aga_t *a)
 {
     int ipl = 0;
     if (a->intena & INTF_INTEN) {
-        uint16_t pending = a->intreq & a->intena & 0x3FFF;
-        for (int i = 13; i >= 0; i--) {
+        /* Include bit 14 as an interrupt source; bit 15 is the SET/CLR
+           command flag and is never stored as a pending interrupt. */
+        uint16_t pending = a->intreq & a->intena & 0x7FFF;
+        for (int i = 14; i >= 0; i--) {
             if (pending & (1 << i)) { ipl = intlevel[i]; break; }
         }
     }
@@ -415,7 +421,9 @@ static void INTREQ_write(aga_t *a, uint16_t v)
         if (a->blt.fin_count - a->blt.acked_fin >= 2) { a->blt.lost++; a->blt.lost_frame = (uint32_t)a->frame; }
         a->blt.acked_fin = a->blt.fin_count;
     }
-    setclr(&a->intreq, v & 0xBFFF);
+    /* R147: do not mask bit 14 off. SET/CLR commands may now latch or
+       acknowledge the level-6 INTEN request just like other sources. */
+    setclr(&a->intreq, v);
     /* A BLIT acknowledge clears whatever completions it finds, as on the
        hardware. Two attempts to protect a program that starts its next blit
        before acknowledging the last (Synergy's chunky-to-planar chain, which
