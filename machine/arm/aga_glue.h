@@ -105,6 +105,7 @@ void aga_video_crop_screen(int slot);/* the crop screen, that standard and edge 
 void aga_video_auto_window(int ok, int x0, int x1, int y0, int y1);   /* Size Auto: the frame's display window */
 void aga_video_hdmi_sync(int on);    /* HDMI sync: the HDMI frame follows the emulated one - $5891 / $5890 */
 void aga_video_set_sharp(int on);    /* nearest-neighbour scaling instead of the smooth kernel */
+void aga_video_set_soft(int down, int pct); /* 0 horizontal, 1 vertical */
 void aga_video_set_look(int look);   /* 0 sharp, 1 smooth, 2 TV (blends across) - $592L */
 void aga_video_set_scale(int mode);  /* 0 4:3, 1 integer, 2 fill - $597S */
 void aga_video_set_scanlines(int level);   /* 0 off .. 4 (25% steps) - $598L */

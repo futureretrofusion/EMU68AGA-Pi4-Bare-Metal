@@ -339,10 +339,10 @@ static void frf_post_draw(void)
     frf_post_box(x,y+h-2,w,2,cyan);
     frf_post_box(x,y,2,h,cyan);
     frf_post_box(x+w-2,y,2,h,cyan);
-    frf_post_text(x+12,y+8,"EMU68AGA SYSTEM POST",white);
+    frf_post_text(x+12,y+8,"EMU68AGA POST " FRF_POST_DATE,white);
     frf_post_text(x+12,y+28,FRF_POST_FRF_LABEL,green);
     frf_post_text(x+12,y+48,FRF_POST_AGA_LABEL,yellow);
-    frf_post_text(x+12,y+68,"PI4 VL805 / ARM-NATIVE USB",cyan);
+    frf_post_text(x+12,y+68,FRF_POST_USB_LABEL,cyan);
     frf_post_box(x+12,y+92,w-24,1,grey);
     const uint32_t k=frf_r76_usb_keyboard_count,
                    m=frf_r76_usb_mouse_count,

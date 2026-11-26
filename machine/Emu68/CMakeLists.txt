@@ -553,5 +553,14 @@ target_compile_definitions(Emu68.elf PRIVATE
     EMU68_VERSION_MINOR=${CMAKE_PROJECT_VERSION_MINOR}
 )
 
+# FRF release identity for both firmware and HVS POST paths.
+if(AGA_PISTORM)
+    add_custom_target(frf_build_identity ALL
+        COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_SOURCE_DIR}/../.. -DOUT=${CMAKE_BINARY_DIR}/include/frf_build_id_generated.h
+                -P ${CMAKE_SOURCE_DIR}/cmake/frf_build_id.cmake
+        BYPRODUCTS ${CMAKE_BINARY_DIR}/include/frf_build_id_generated.h
+        VERBATIM)
+    add_dependencies(Emu68.elf frf_build_identity)
+endif()
 configure_file(include/version.h.in include/version.h @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/.git/index)

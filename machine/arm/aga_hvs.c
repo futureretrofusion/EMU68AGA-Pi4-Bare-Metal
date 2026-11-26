@@ -136,6 +136,8 @@ static const uint32_t *cur_kernel_h = kernel_words, *cur_kernel_v = kernel_words
    factor, and the area kernel for its step where it is not (aga_sharp.h,
    sharp_fit below) - every Amiga pixel as wide and as tall as the next */
 static uint32_t kernel_area_h[SHARP_KERNEL_WORDS], kernel_area_v[SHARP_KERNEL_WORDS];
+static int soft_h, soft_v, area_soft_h, area_soft_v;
+static int soft_request_h, soft_request_v; /* written by CPU0, consumed by display core */
 static uint32_t area_step_h, area_step_v;   /* what they were made for; 0 none */
 static int cur_look = 1;
 
@@ -822,13 +824,21 @@ static void sharp_fit(void)
     /* a kernel that fails its own check (sharp_kernel_ok) is not used:
        nearest instead, uneven pixels but no dark rows */
     static int bad_logged;
-    if (sharp_uneven(scale_x)) {
-        if (area_step_h != scale_x) { sharp_area_kernel(scale_x, kernel_area_h); area_step_h = scale_x; made = 1; }
+    if (sharp_uneven(scale_x) || (soft_h && scale_x && scale_x < 0x10000)) {
+        if (area_step_h != scale_x || area_soft_h != soft_h) {
+            if (soft_h) sharp_soft_kernel(scale_x, soft_h, kernel_area_h);
+            else sharp_area_kernel(scale_x, kernel_area_h);
+            area_step_h = scale_x; area_soft_h = soft_h; made = 1;
+        }
         if (sharp_kernel_ok(kernel_area_h)) h = kernel_area_h;
         else if (!bad_logged++) aga_diag_log("[AGA] HVS: Sharp's area kernel failed its check - nearest instead");
     }
-    if (sharp_uneven(scale_y)) {
-        if (area_step_v != scale_y) { sharp_area_kernel(scale_y, kernel_area_v); area_step_v = scale_y; made = 1; }
+    if (sharp_uneven(scale_y) || (soft_v && scale_y && scale_y < 0x10000)) {
+        if (area_step_v != scale_y || area_soft_v != soft_v) {
+            if (soft_v) sharp_soft_kernel(scale_y, soft_v, kernel_area_v);
+            else sharp_area_kernel(scale_y, kernel_area_v);
+            area_step_v = scale_y; area_soft_v = soft_v; made = 1;
+        }
         if (sharp_kernel_ok(kernel_area_v)) v = kernel_area_v;
         else if (!bad_logged++) aga_diag_log("[AGA] HVS: Sharp's area kernel failed its check - nearest instead");
     }
@@ -863,6 +873,20 @@ void aga_video_set_frame(int woven, int row, int ntsc)
     frame_ntsc = ntsc;
     if (changed) apply_crop();
     else if (woven) set_source();
+    int sh = __atomic_load_n(&soft_request_h, __ATOMIC_ACQUIRE);
+    int sv = __atomic_load_n(&soft_request_v, __ATOMIC_ACQUIRE);
+    if (sh != soft_h || sv != soft_v) {
+        soft_h = sh; soft_v = sv;
+        sharp_fit();
+        zoom_gen++;
+    }
+}
+
+/* Request on CPU0, apply at a completed frame on core3. */
+void aga_video_set_soft(int down, int pct)
+{
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct / 10 * 10;
+    __atomic_store_n(down ? &soft_request_v : &soft_request_h, pct, __ATOMIC_RELEASE);
 }
 static void calib_refresh(void);   /* the Position screen, below */
 
@@ -1757,9 +1781,9 @@ static void r94_post_panel(uint32_t *dst)
     ovl_fill(dst,x,y,w,2,cyan);
     ovl_fill(dst,x,y+h-2,w,2,cyan);
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
-    r94_post_text(dst,x+8,y+ym+16*0,"FRF PI4 R130 HANDSHAKE",cyan);
+    r94_post_text(dst,x+8,y+ym+16*0,FRF_POST_FRF_LABEL,cyan);
 #else
-    r94_post_text(dst,x+8,y+ym+16*0,"FRF PI4 R115 LIVE USB POST",cyan);
+    r94_post_text(dst,x+8,y+ym+16*0,FRF_POST_FRF_LABEL,cyan);
 #endif
     r94_post_text(dst,x+8,y+ym+16*1,"HOST:",white);
     r94_post_text(dst,x+62,y+ym+16*1,frf_usb_boot_ready?"RUN":"SCAN",
@@ -1949,7 +1973,7 @@ static void r94_post_panel(uint32_t *dst)
     ovl_fill(dst,x,y,2,h,cyan);
     ovl_fill(dst,x+w-2,y,2,h,cyan);
     ovl_fill(dst,x,y+h-2,w,2,cyan);
-    r94_post_text(dst,x+9,y+5,"FRF PI4 " FRF_POST_PI4_VERSION " SYSTEM POST",white);
+    r94_post_text(dst,x+9,y+5,FRF_POST_FRF_LABEL,white);
     r94_post_text(dst,x+9,y+24,FRF_POST_AGA_LABEL,cyan);
     ovl_fill(dst,x+8,y+44,w-16,1,0xFF32526Bu);
     r94_post_text(dst,x+9,y+49,"USB HOST:",white);
