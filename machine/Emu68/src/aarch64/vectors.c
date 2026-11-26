@@ -71,6 +71,9 @@ static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
 #ifdef FRF_SNAP_DEV_CAPTURE
     /* Diagnostic only; explicit request, no guest-memory restore. */
     if(v==0x5CFEu){frf_snap_request_capture();return 1;}
+    if((v&0xFFE2u)==0x5C80u || (v&0xFFF2u)==0x5CA0u){
+        frf_snap_protocol_word(v);return 1;
+    }
 #endif
     /* Selective 1%-precision scanline levels. Selector 0 PAL, 1 laced,
      * 2 NTSC, 3 top/bottom. Bit 1 must be clear. */

@@ -354,11 +354,12 @@ void MainLoop()
         ctx = getCTX();
 
 #ifdef FRF_SNAP_DEV_CAPTURE
-        if(unlikely(frf_snap_take_request())){
+        unsigned snap_op=frf_snap_take_request();
+        if(unlikely(snap_op)){
             /* At a translated-block boundary, not from a custom-register
                abort. Save the live emulated register context first. */
             M68K_SaveContext(ctx);
-            frf_snap_capture_dispatch(ctx,offsetof(struct M68KState,INTF),ctx->PC);
+            frf_snap_capture_dispatch(ctx,offsetof(struct M68KState,INTF),ctx->PC,snap_op);
             M68K_LoadContext(ctx);
             setLastPC(~0u);
             continue;

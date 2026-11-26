@@ -487,7 +487,7 @@ if(AGA_PISTORM)
             message(FATAL_ERROR "Snapshot diagnostic requires standalone virtual AGA")
         endif()
         set_property(SOURCE src/ExecutionLoop.c src/aarch64/vectors.c
-            ${AGA_PISTORM}/arm/aga_glue.c APPEND PROPERTY COMPILE_DEFINITIONS FRF_SNAP_DEV_CAPTURE=1)
+            ${AGA_PISTORM}/arm/aga_glue.c ${AGA_PISTORM}/arm/aga_hvs.c APPEND PROPERTY COMPILE_DEFINITIONS FRF_SNAP_DEV_CAPTURE=1)
     endif()
     # AGA_DIAG: the per-trap counters. Do NOT try to pass this as
     # -DCMAKE_C_FLAGS=-DAGA_DIAG - the project sets CMAKE_C_FLAGS itself and
