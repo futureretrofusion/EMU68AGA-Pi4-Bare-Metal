@@ -21,6 +21,36 @@ volatile uint32_t frf_native_usb_arm_reset_pending;
 volatile uint32_t frf_native_usb_arm_reset_count;
 static uint8_t arm_reset_chord_latched;
 static uint8_t last_mod,last_keys[6];
+static unsigned osd_allowed, osd_active, osd_head, osd_tail;
+static uint8_t osd_events[32], osd_swallowed[256], osd_chord_latched;
+void frf_native_usb_osd_active(int on)
+{
+    __atomic_store_n(&osd_active, !!on, __ATOMIC_RELEASE);
+}
+void frf_native_usb_osd_allow(int on)
+{
+    __atomic_store_n(&osd_allowed, !!on, __ATOMIC_RELEASE);
+    if (!on) {
+        frf_native_usb_osd_active(0);
+        __atomic_store_n(&osd_tail, __atomic_load_n(&osd_head,__ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    }
+}
+static void osd_push(unsigned e)
+{
+    unsigned head=__atomic_load_n(&osd_head,__ATOMIC_RELAXED);
+    unsigned tail=__atomic_load_n(&osd_tail,__ATOMIC_ACQUIRE);
+    if (head-tail>=32u) return;
+    osd_events[head&31u]=(uint8_t)e;
+    __atomic_store_n(&osd_head,head+1u,__ATOMIC_RELEASE);
+}
+unsigned frf_native_usb_osd_pop(void)
+{
+    unsigned tail=__atomic_load_n(&osd_tail,__ATOMIC_RELAXED);
+    if(tail==__atomic_load_n(&osd_head,__ATOMIC_ACQUIRE)) return 0;
+    unsigned e=osd_events[tail&31u];
+    __atomic_store_n(&osd_tail,tail+1u,__ATOMIC_RELEASE);
+    return e;
+}
 static uint8_t hid_to_amiga(uint8_t h)
 {
     if (h >= 4u && h <= 0x1du) {
@@ -84,6 +114,15 @@ void frf_native_usb_keyboard_report(const uint8_t report[8])
     } else if(!arm_chord) {
         arm_reset_chord_latched=0u;
     }
+    /* F12 HID usage 0x45, either Ctrl and either Alt, edge once per
+       F12 press. F12 has no Amiga raw key. Do not disturb reset chord. */
+    int chord = (mod & 0x11u) && (mod & 0x44u) && key_in(keys,0x45u);
+    if (chord && !osd_chord_latched) {
+        osd_chord_latched=1;
+        if (__atomic_load_n(&osd_allowed,__ATOMIC_ACQUIRE)) osd_push(FRF_OSD_TOGGLE);
+    }
+    if (!key_in(keys,0x45u)) osd_chord_latched=0;
+    int capture=__atomic_load_n(&osd_active,__ATOMIC_ACQUIRE);
     const uint8_t mods[8]={0x63,0x60,0x64,0x66,0x63,0x61,0x65,0x67};
     uint8_t changed=mod^last_mod;
     for(unsigned b=0;b<8u;b++) if(changed & (1u<<b))
@@ -91,11 +130,27 @@ void frf_native_usb_keyboard_report(const uint8_t report[8])
     for(unsigned i=0;i<6u;i++) {
         uint8_t k=last_keys[i];
         if(k<4u || key_in(keys,k) || k==0x53u || k==0x47u) continue;
+        if(osd_swallowed[k]) {osd_swallowed[k]=0;continue;}
         emit_key(hid_to_amiga(k),1);
     }
     for(unsigned i=0;i<6u;i++) {
         uint8_t k=keys[i];
         if(k<4u || key_in(last_keys,k) || k==0x53u || k==0x47u) continue;
+        if(capture) {
+            unsigned e=0;
+            switch(k) {
+            case 0x52: e=FRF_OSD_UP;break;
+            case 0x51: e=FRF_OSD_DOWN;break;
+            case 0x50: e=FRF_OSD_LEFT;break;
+            case 0x4f: e=FRF_OSD_RIGHT;break;
+            case 0x28: case 0x58: e=FRF_OSD_SELECT;break;
+            case 0x29: e=FRF_OSD_CLOSE;break;
+            default: break;
+            }
+            if(e) osd_push(e);
+            osd_swallowed[k]=1;
+            continue;
+        }
         emit_key(hid_to_amiga(k),0);
     }
     last_mod=mod;

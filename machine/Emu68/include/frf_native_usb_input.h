@@ -36,4 +36,9 @@ extern volatile uint32_t frf_native_usb_mouse_reports;
 extern volatile uint32_t frf_native_usb_pad_reports;
 extern volatile uint32_t frf_native_usb_arm_reset_pending;
 extern volatile uint32_t frf_native_usb_arm_reset_count;
+/* CPU1 producer, core3 consumer: host OSD events never enter guest CIA. */
+enum { FRF_OSD_TOGGLE=1, FRF_OSD_UP, FRF_OSD_DOWN, FRF_OSD_LEFT, FRF_OSD_RIGHT, FRF_OSD_SELECT, FRF_OSD_CLOSE };
+void frf_native_usb_osd_allow(int on);
+void frf_native_usb_osd_active(int on);
+unsigned frf_native_usb_osd_pop(void);
 #endif

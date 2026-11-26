@@ -14,6 +14,10 @@
 #include "aga/chipset.h"
 #include "aga_glue.h"
 #include "frf_pi4_post_versions.h"
+#if defined(FRF_PI4_XHCI_HID) && defined(FRF_VIRTUAL_AGA)
+#include "frf_native_usb_input.h"
+#define FRF_NATIVE_OSD 1
+#endif
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
 #include "frf_rtg_handoff.h"
 #endif
@@ -1388,12 +1392,16 @@ static unsigned program_external_grace;
    page is not being scanned, and immediately before queuing the alternate
    display list for the next HDMI frame boundary. */
 static void ovl_draw(uint32_t *dst);
+static void frf_osd_frame(int eligible);
+static void frf_osd_render(uint32_t *dst);
+static int frf_osd_is_open(void);
 static void hud_compose(uintptr_t frame_phys)
 {
     if (frame_phys < fb_phys || frame_phys >= fb_phys + 3u * FB_BYTES) return;
     uintptr_t off = frame_phys - fb_phys;
     if (off % FB_BYTES) return;
-    ovl_draw((uint32_t *)(fb_va + off));
+    if (!frf_osd_is_open()) ovl_draw((uint32_t *)(fb_va + off));
+    frf_osd_render((uint32_t *)(fb_va + off));
 }
 
 static void show_frame(uintptr_t frame_phys, int compose_hud)
@@ -1500,6 +1508,7 @@ static void show_black(void)
 
 static void hide(void)
 {
+    frf_osd_frame(0);
     if (!cur_list) return;
     uint32_t live = reg_rd(REG_DISPLIST1);
     /* Hand the driver's list back whenever mine was the one shown. Used to
@@ -2467,6 +2476,163 @@ static void hvs_check(void)
     bad_total += bad;
 }
 
+/* Native Pi4 OSD: RC13 glyphs and compact display controls, with the
+ * existing completed-frame composition path. No Pi3 HVS/USB replacement. */
+#if defined(FRF_NATIVE_OSD)
+static const char osd_chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ %:.-<>/()";
+static const uint8_t osd_font[][7] = {
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},   /* 0 1 */
+    {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E},   /* 2 3 */
+    {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},   /* 4 5 */
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},   /* 6 7 */
+    {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},   /* 8 9 */
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},   /* A B */
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C},   /* C D */
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},   /* E F */
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},   /* G H */
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, {0x07,0x02,0x02,0x02,0x02,0x12,0x0C},   /* I J */
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},   /* K L */
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, {0x11,0x11,0x19,0x15,0x13,0x11,0x11},   /* M N */
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10},   /* O P */
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},   /* Q R */
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},   /* S T */
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x11,0x11,0x11,0x11,0x11,0x0A,0x04},   /* U V */
+    {0x11,0x11,0x11,0x15,0x15,0x15,0x0A}, {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11},   /* W X */
+    {0x11,0x11,0x11,0x0A,0x04,0x04,0x04}, {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F},   /* Y Z */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00}, {0x18,0x19,0x02,0x04,0x08,0x13,0x03},   /* razmak % */
+    {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}, {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C},   /* : . */
+    {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}, {0x02,0x04,0x08,0x10,0x08,0x04,0x02},   /* - < */
+    {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, {0x00,0x01,0x02,0x04,0x08,0x10,0x00},   /* > / */
+    {0x02,0x04,0x08,0x08,0x08,0x04,0x02}, {0x08,0x04,0x02,0x02,0x02,0x04,0x08},   /* ( ) */
+};
+
+/* kamo crtež ide: frame (ili oba pagea woven jednog), njegovi redovi,
+   redovi po liniji, i dio njega na ekranu */
+struct osd_fb { uint32_t *d; int rows, ry, x0, y0, w, h; };
+
+static void osd_fill(const struct osd_fb *f, int x, int y, int w, int h, uint32_t col)
+{
+    y *= f->ry; h *= f->ry;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > AGA_OUT_W) w = AGA_OUT_W - x;
+    if (y + h > f->rows) h = f->rows - y;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++)
+            f->d[(y + j) * AGA_OUT_W + x + i] = col;
+}
+
+static int osd_glyph(char c)
+{
+    if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    for (int i = 0; osd_chars[i]; i++) if (osd_chars[i] == c) return i;
+    return 36;                                     /* razmak */
+}
+
+#define OSD_CW 12      /* character cell: 6 font piksela od 2 stupca */
+#define OSD_CH 9       /* ...i 9 linija, 7 njih glyph */
+
+static void osd_text(const struct osd_fb *f, int x, int y, const char *s, uint32_t col)
+{
+    for (; *s; s++, x += OSD_CW) {
+        const uint8_t *g = osd_font[osd_glyph(*s)];
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++)
+                if (g[r] & (0x10 >> c)) osd_fill(f, x + 2 * c, y + r, 2, 1, col);
+    }
+}
+
+static int osd_len(const char *s) { int n = 0; while (s[n]) n++; return n; }
+
+/* broj kao tekst, bez biblioteke */
+static char *osd_num(char *p, int v)
+{
+    char t[12];
+    int n = 0;
+    if (v < 0) { *p++ = '-'; v = -v; }
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 11);
+    while (n) *p++ = t[--n];
+    *p = 0;
+    return p;
+}
+
+
+enum { OSD_LOOK, OSD_SCALE, OSD_ZOOM, OSD_SCAN, OSD_SCAN_SHAPE,
+       OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_CLOSE, OSD_N };
+static const char *const osd_label[OSD_N] = {
+    "LOOK", "SCALE", "SIZE", "SCANLINES", "SCAN SHAPE",
+    "SOFT H", "SOFT V", "CRT MASK", "CLOSE"
+};
+static int osd_open,osd_row;
+static int osd_clamp(int v,int hi) {return v<0?0:v>hi?hi:v;}
+static void frf_osd_frame(int eligible)
+{
+    frf_native_usb_osd_allow(eligible);
+    if (!eligible) {osd_open=0;return;}
+    for (unsigned e=frf_native_usb_osd_pop();e;e=frf_native_usb_osd_pop()) {
+        if(e==FRF_OSD_TOGGLE) {osd_open=!osd_open;continue;}
+        if(!osd_open)continue;
+        if(e==FRF_OSD_CLOSE) {osd_open=0;continue;}
+        if(e==FRF_OSD_UP) {osd_row=(osd_row+OSD_N-1)%OSD_N;continue;}
+        if(e==FRF_OSD_DOWN) {osd_row=(osd_row+1)%OSD_N;continue;}
+        int d=e==FRF_OSD_LEFT?-1:(e==FRF_OSD_RIGHT||e==FRF_OSD_SELECT)?1:0;
+        if(!d)continue;
+        switch(osd_row) {
+        case OSD_LOOK: aga_video_set_look((cur_look+d+3)%3);break;
+        case OSD_SCALE: aga_video_set_scale((scale_mode+d+8)%8);break;
+        case OSD_ZOOM: aga_video_set_zoom((zoom_mode+d+5)%5);break;
+        case OSD_SCAN: aga_video_scan_select(0);aga_video_scan_value(osd_clamp(scan_pct+d*5,100));break;
+        case OSD_SCAN_SHAPE: {
+            int v=(scan_shape+d+5)%5;
+            if(v==3)v=(v+d+5)%5;
+            aga_video_set_scan_shape(v);break;
+        }
+        case OSD_SOFT_H: aga_video_set_soft(0,osd_clamp(__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE)+d*10,100));break;
+        case OSD_SOFT_V: aga_video_set_soft(1,osd_clamp(__atomic_load_n(&soft_request_v,__ATOMIC_ACQUIRE)+d*10,100));break;
+        case OSD_MASK: aga_video_set_mask(osd_clamp(grille_level+d,4));break;
+        case OSD_CLOSE: osd_open=0;break;
+        }
+    }
+    frf_native_usb_osd_active(osd_open);
+}
+static int frf_osd_is_open(void) {return osd_open;}
+static void frf_osd_render(uint32_t *dst)
+{
+    if(!osd_open||frame_woven)return;
+    struct osd_fb f={dst,AGA_OUT_H,1,(int)crop_x,(int)crop_y,(int)crop_w,(int)crop_h};
+    static const char *const looks[]={"SHARP","SMOOTH","TV"};
+    static const char *const scales[]={"4:3","INTEGER","FILL","SQUARE","16:9","16:10","21:9","32:9"};
+    static const char *const zooms[]={"FULL","TV","NORMAL","CUSTOM","AUTO"};
+    static const char *const shapes[]={"EVEN","CRISP","WHOLE","EVEN","BEAM"};
+    const int w=360,h=126,x=f.x0+(f.w-w)/2,y=f.y0+(f.h-h)/2;
+    osd_fill(&f,x-2,y-2,w+4,h+4,0xFF8090B0u);
+    osd_fill(&f,x,y,w,h,0xFF101828u);
+    osd_text(&f,x+8,y+4,"FRF EMU68AGA SETTINGS",0xFFFFFFFFu);
+    for(int i=0;i<OSD_N;i++){
+        int yy=y+16+i*10; char buf[16];const char *v=buf;buf[0]=0;
+        if(i==osd_row)osd_fill(&f,x+4,yy-1,w-8,10,0xFF304878u);
+        osd_text(&f,x+8,yy,osd_label[i],0xFFC0C8D8u);
+        switch(i){
+        case OSD_LOOK:v=looks[osd_clamp(cur_look,2)];break;
+        case OSD_SCALE:v=scales[osd_clamp(scale_mode,7)];break;
+        case OSD_ZOOM:v=zooms[osd_clamp(zoom_mode,4)];break;
+        case OSD_SCAN:{char *q=osd_num(buf,scan_pct);*q++='%';*q=0;break;}
+        case OSD_SCAN_SHAPE:v=shapes[osd_clamp(scan_shape,4)];break;
+        case OSD_SOFT_H:{char *q=osd_num(buf,__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE));*q++='%';*q=0;break;}
+        case OSD_SOFT_V:{char *q=osd_num(buf,__atomic_load_n(&soft_request_v,__ATOMIC_ACQUIRE));*q++='%';*q=0;break;}
+        case OSD_MASK:{char *q=osd_num(buf,25*grille_level);*q++='%';*q=0;break;}
+        default:v="ESC";break;
+        }
+        osd_text(&f,x+w-8-osd_len(v)*OSD_CW,yy,v,0xFFFFD060u);
+    }
+    osd_text(&f,x+8,y+h-12,"ARROWS / ENTER / ESC",0xFFC0C8D8u);
+}
+#else
+static void frf_osd_frame(int eligible) {(void)eligible;}
+static void frf_osd_render(uint32_t *dst) {(void)dst;}
+static int frf_osd_is_open(void) {return 0;}
+#endif
+
 void aga_video_request_rtg_return(void)
 {
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
@@ -2499,6 +2665,7 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
         int restored = frf_desktop_return_step(&frf_desktop, desktop, own,
             native_active, vbr, copper, release);
         if (restored) {
+            frf_osd_frame(0);
             if (cur_list) {
                 aga_diag_log("[RTG] WHDLoad desktop context restored; release native HDMI");
                 aga_video_hide();
@@ -2509,6 +2676,7 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
             return;
         }
         if (rtg) {
+            frf_osd_frame(0);
             if (!was) {
                 if (external) saved_list = live;
                 aga_diag_log("[RTG] external P96 display list claimed HDMI; yielding native AGA plane");
@@ -2599,12 +2767,14 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
     }
     if (aga_rgbout_hdmi_off()) {
         /* the game on the RGB port only: the frame still goes to core 1 */
+        frf_osd_frame(0);
         show_black();
         fb_page = page;
         aga_rgbout_frame(rgb, rgb_pitch, frame_woven ? -1 : page);
         return;
     }
-    show_frame(fb_phys + (uintptr_t)page * FB_BYTES, ovl_on && !frame_woven);
+    frf_osd_frame(!frame_woven);
+    show_frame(fb_phys + (uintptr_t)page * FB_BYTES, (ovl_on && !frame_woven) || frf_osd_is_open());
     fb_page = page;
     {
         static uint32_t check_n;
