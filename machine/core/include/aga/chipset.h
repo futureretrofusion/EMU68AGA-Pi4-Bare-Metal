@@ -222,6 +222,17 @@ void     aga_set_color(aga_t *a, int index, uint32_t rgb);          /* palette e
    frame-start state: write-only registers are written, strobes skipped,
    SET/CLR registers loaded absolutely. Beam is reset to line 0. */
 void     aga_load_registers(aga_t *a, const uint16_t *regs);
+/* FRF port of AGA-STORM 1.123 core save states.
+ * Internal trusted state only: both CPU and chipset must be stopped by caller.
+ * Disk, Chip RAM, CIA and CPU state are separate. Framebuffer contents are
+ * not restored; presentation must be rearmed before resuming the live machine.
+ * Return 1 on success, 0 on validation failure, with no changes on failure. */
+size_t   aga_state_size(void);
+int      aga_state_save(const aga_t *a, void *dst, size_t bytes);
+int      aga_state_validate(const aga_t *a, const void *src, size_t bytes);
+int      aga_state_load(aga_t *a, const void *src, size_t bytes);
+uint16_t aga_state_intena(const aga_t *a);
+
 
 /* ---- DMA slot trace (build the core with -DAGA_TRACE) --------------------- */
 /* One entry per (line, colour clock) of the frame being drawn, laid out as
