@@ -61,4 +61,10 @@ static inline int frf_rtg_handoff_step(frf_rtg_handoff *h,
     if (h->frames < 0xffffu) ++h->frames;
     return h->rtg_owns;
 }
+/* Blank pixels are not an ownership request. Keep presenting the actual
+ * rendered frame while our native list owns HDMI. Explicit RTG yield wins. */
+static inline int frf_native_present(int native, int own_list, int rtg_owns, int explicit_yield)
+{
+    return !rtg_owns && !explicit_yield && (native || own_list);
+}
 #endif

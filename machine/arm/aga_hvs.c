@@ -2492,6 +2492,12 @@ void aga_video_present(const uint32_t *frame, int native_active)
             return;
         }
         if (was) aga_diag_log("[RTG] native AGA display became active; HDMI reclaimed");
+        /* A game can disable all bitplanes for arbitrarily many frames.
+         * Keep flipping completed pages (including COLOR00) rather than
+         * restoring the saved RTG list or freezing a rotating framebuffer. */
+        native_active = frf_native_present(native_active,
+            cur_list != 0 && (live == LIST_A || live == LIST_B),
+            rtg, aga_program_mode && aga_program_rtg_yield);
     }
 #endif
     calib_on = 0;      /* the sandbox has the pages now: a Position screen left up is over */
