@@ -940,7 +940,19 @@ static inline int32_t cubic(int32_t a, int32_t b, int32_t c, int32_t d, int32_t 
    1.112's and 1.113's GAIN 2; above 100 % the peaks are rounded off by
    aga_mix.h's soft knee instead of clipped. */
 static volatile int32_t hdmi_gain16 = 2 << 16;
-void aga_hdmi_volume(int i) { if (i >= 0 && i < 5) hdmi_gain16 = (int32_t)((mix_vol_pc(i) << 16) / 100); }
+void aga_hdmi_volume(int i)
+{
+    if(i < -1 || i >= 5) return;
+    int32_t gain=i<0?0:(int32_t)((mix_vol_pc(i)<<16)/100);
+    __atomic_store_n(&hdmi_gain16,gain,__ATOMIC_RELEASE);
+}
+int aga_hdmi_volume_get(void)
+{
+    int32_t gain=__atomic_load_n(&hdmi_gain16,__ATOMIC_ACQUIRE);
+    if(!gain)return -1;
+    for(int i=0;i<5;i++)if(gain==(int32_t)((mix_vol_pc(i)<<16)/100))return i;
+    return 2;
+}
 
 /* ---- AHI (1.114): the aga-hdmi.audio driver's stereo, mixed in -----------------
    An AHI program's sound, mixed by AHI itself into stereo - 16 bits, or 32 in
@@ -1189,7 +1201,7 @@ static int feed_begin(struct feed *f)
     f->fm = filt_mode;
     f->fl = filt_led;
     f->fk = hf_k[f->ri];
-    f->gain16 = hdmi_gain16;
+    f->gain16 = __atomic_load_n(&hdmi_gain16,__ATOMIC_ACQUIRE);
     /* AHI: the ring now, and what the driver has written into it */
     struct ahi_hdr *ah = __atomic_load_n(&ahi_live, __ATOMIC_ACQUIRE);
     if (ah != ahi_cur) {

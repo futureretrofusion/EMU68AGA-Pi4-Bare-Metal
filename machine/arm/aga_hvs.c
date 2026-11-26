@@ -2559,12 +2559,14 @@ static char *osd_num(char *p, int v)
 
 
 enum { OSD_LOOK, OSD_SCALE, OSD_ZOOM, OSD_SCAN, OSD_SCAN_SHAPE,
-       OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_CLOSE, OSD_N };
+       OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_VOLUME, OSD_STATE_SLOT,
+       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_CLOSE, OSD_N };
 static const char *const osd_label[OSD_N] = {
     "LOOK", "SCALE", "SIZE", "SCANLINES", "SCAN SHAPE",
-    "SOFT H", "SOFT V", "CRT MASK", "CLOSE"
+    "SOFT H", "SOFT V", "CRT MASK", "HDMI VOLUME", "STATE SLOT",
+    "SAVE STATE", "LOAD STATE", "CLOSE"
 };
-static int osd_open,osd_row;
+static int osd_open,osd_row,osd_slot=1;
 static int osd_clamp(int v,int hi) {return v<0?0:v>hi?hi:v;}
 static void frf_osd_frame(int eligible)
 {
@@ -2591,6 +2593,13 @@ static void frf_osd_frame(int eligible)
         case OSD_SOFT_H: aga_video_set_soft(0,osd_clamp(__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE)+d*10,100));break;
         case OSD_SOFT_V: aga_video_set_soft(1,osd_clamp(__atomic_load_n(&soft_request_v,__ATOMIC_ACQUIRE)+d*10,100));break;
         case OSD_MASK: aga_video_set_mask(osd_clamp(grille_level+d,4));break;
+        case OSD_VOLUME: {
+            int v=aga_hdmi_volume_get()+d;
+            aga_hdmi_volume(v< -1?-1:v>4?4:v);break;
+        }
+        case OSD_STATE_SLOT: osd_slot=(osd_slot-1+d+4)%4+1;break;
+        /* No unsafe partial snapshot can be created or restored. */
+        case OSD_STATE_SAVE: case OSD_STATE_LOAD: break;
         case OSD_CLOSE: osd_open=0;break;
         }
     }
@@ -2605,12 +2614,17 @@ static void frf_osd_render(uint32_t *dst)
     static const char *const scales[]={"4:3","INTEGER","FILL","SQUARE","16:9","16:10","21:9","32:9"};
     static const char *const zooms[]={"FULL","TV","NORMAL","CUSTOM","AUTO"};
     static const char *const shapes[]={"EVEN","CRISP","WHOLE","EVEN","BEAM"};
-    const int w=360,h=126,x=f.x0+(f.w-w)/2,y=f.y0+(f.h-h)/2;
+    const int w=360;
+    int visible=(f.h-32)/10;
+    if(visible<1)return;
+    if(visible>OSD_N)visible=OSD_N;
+    int first=osd_row>=visible?osd_row-visible+1:0;
+    const int h=32+visible*10,x=f.x0+(f.w-w)/2,y=f.y0+(f.h-h)/2;
     osd_fill(&f,x-2,y-2,w+4,h+4,0xFF8090B0u);
     osd_fill(&f,x,y,w,h,0xFF101828u);
     osd_text(&f,x+8,y+4,"FRF EMU68AGA SETTINGS",0xFFFFFFFFu);
-    for(int i=0;i<OSD_N;i++){
-        int yy=y+16+i*10; char buf[16];const char *v=buf;buf[0]=0;
+    for(int i=first;i<first+visible;i++){
+        int yy=y+16+(i-first)*10; char buf[16];const char *v=buf;buf[0]=0;
         if(i==osd_row)osd_fill(&f,x+4,yy-1,w-8,10,0xFF304878u);
         osd_text(&f,x+8,yy,osd_label[i],0xFFC0C8D8u);
         switch(i){
@@ -2622,11 +2636,26 @@ static void frf_osd_render(uint32_t *dst)
         case OSD_SOFT_H:{char *q=osd_num(buf,__atomic_load_n(&soft_request_h,__ATOMIC_ACQUIRE));*q++='%';*q=0;break;}
         case OSD_SOFT_V:{char *q=osd_num(buf,__atomic_load_n(&soft_request_v,__ATOMIC_ACQUIRE));*q++='%';*q=0;break;}
         case OSD_MASK:{char *q=osd_num(buf,25*grille_level);*q++='%';*q=0;break;}
+        case OSD_VOLUME:{
+            static const int pct[]={100,150,200,300,400};
+            int n=aga_hdmi_volume_get();
+            if(n<0)v="MUTE";
+            else {char *q=osd_num(buf,pct[osd_clamp(n,4)]);*q++='%';*q=0;}
+            break;
+        }
+        case OSD_STATE_SLOT:osd_num(buf,osd_slot);break;
+        case OSD_STATE_SAVE:case OSD_STATE_LOAD:v="NOT READY";break;
         default:v="ESC";break;
         }
         osd_text(&f,x+w-8-osd_len(v)*OSD_CW,yy,v,0xFFFFD060u);
     }
     osd_text(&f,x+8,y+h-12,"ARROWS / ENTER / ESC",0xFFC0C8D8u);
+    /* Live decoded wheel count; preserves hardware-tested R146 sign. */
+    char wheel[12]="W";
+    uint32_t up=__atomic_load_n(&frf_r144_wheel_up,__ATOMIC_ACQUIRE);
+    uint32_t down=__atomic_load_n(&frf_r144_wheel_down,__ATOMIC_ACQUIRE);
+    osd_num(wheel+1,(int)((up+down)%10000u));
+    osd_text(&f,x+w-8-osd_len(wheel)*OSD_CW,y+4,wheel,0xFFFFD060u);
 }
 #else
 static void frf_osd_frame(int eligible) {(void)eligible;}
