@@ -78,6 +78,8 @@ static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
     }
     if ((v & 0xFFF8u) == 0x5980u) { aga_video_set_scanlines((int)(v & 7u)); return 1; }
     if ((v & 0xFFF8u) == 0x59E0u) { aga_video_set_laced_scanlines((int)(v & 7u)); return 1; }
+    /* Standalone cleanup: release only the display, never stop virtual chipset. */
+    if (v == 0x5A0Fu) { aga_video_request_rtg_return(); return 1; }
     /* 1.123 softness: display-only request, independent H/V controls. */
     if ((v & 0xFFC2u) == 0x5D80u) {
         aga_video_set_soft((int)(v & 1u), 10 * (int)((v >> 2) & 15u)); return 1;

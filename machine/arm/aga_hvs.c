@@ -574,6 +574,8 @@ static uint32_t  ptr0_word;         /* dlist word index of my plane's PTR0 */
 static int       video_ok;
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
 static frf_rtg_handoff frf_rtg_display;
+static frf_desktop_return frf_desktop;
+static unsigned frf_rtg_return_requested;
 #endif
 
 
@@ -2465,8 +2467,16 @@ static void hvs_check(void)
     bad_total += bad;
 }
 
-void aga_video_present(const uint32_t *frame, int native_active)
+void aga_video_request_rtg_return(void)
 {
+#if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
+    __atomic_store_n(&frf_rtg_return_requested, 1u, __ATOMIC_RELEASE);
+#endif
+}
+
+void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, uint32_t copper)
+{
+    (void)vbr; (void)copper;
     if (!video_ok) return;
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
     /* P96 VideoCore.card writes DISPLIST1 independently on the 68k.
@@ -2483,9 +2493,24 @@ void aga_video_present(const uint32_t *frame, int native_active)
         unsigned was = frf_rtg_display.rtg_owns;
         int rtg = frf_rtg_handoff_step(&frf_rtg_display,live,
             LIST_A,LIST_B,native_active,external,cur_list != 0);
+        int own = cur_list != 0 && (live == LIST_A || live == LIST_B);
+        int desktop = external && !own; /* exclude firmware boot list */
+        int release = __atomic_exchange_n(&frf_rtg_return_requested, 0u, __ATOMIC_ACQ_REL);
+        int restored = frf_desktop_return_step(&frf_desktop, desktop, own,
+            native_active, vbr, copper, release);
+        if (restored) {
+            if (cur_list) {
+                aga_diag_log("[RTG] WHDLoad desktop context restored; release native HDMI");
+                aga_video_hide();
+            }
+            frf_rtg_display.rtg_owns = 1;
+            frf_rtg_display.saw_native_off = !native_active;
+            frf_rtg_display.prev_native = !!native_active;
+            return;
+        }
         if (rtg) {
             if (!was) {
-                saved_list = live;
+                if (external) saved_list = live;
                 aga_diag_log("[RTG] external P96 display list claimed HDMI; yielding native AGA plane");
             }
             if (cur_list) hide(); /* if P96 already owns HVS, don't overwrite it */
