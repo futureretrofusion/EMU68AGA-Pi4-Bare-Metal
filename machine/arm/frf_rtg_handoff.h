@@ -41,7 +41,8 @@ static inline int frf_rtg_handoff_step(frf_rtg_handoff *h,
                    live != 0 && live != own_a && live != own_b &&
                    live != h->boot_list;
     int rising = native && !h->prev_native;
-    if (external && (had_aga_output || h->frames >= 16u)) {
+    (void)had_aga_output; /* validated external list is ownership evidence immediately */
+    if (external) {
         if (!h->rtg_owns) {
             ++h->takeovers;
             h->rtg_owns = 1;
@@ -122,5 +123,28 @@ static inline int frf_desktop_return_step(frf_desktop_return *d,
         }
     } else d->restored = 0;
     return 0;
+}
+/* A desktop-to-AGA transition needs a real picture, not merely DMA on.
+ * Only gate a new claim over an external desktop; never gate ongoing games.
+ * Three consecutive useful frames filter one-frame register/Copper changes.
+ * A changed Copper with unchanged VBR supports NoVBRMove and native screens.
+ * With no baseline, real picture data alone is the fallback.
+ */
+typedef struct {
+    unsigned useful_run;
+} frf_native_claim;
+static inline int frf_native_claim_step(frf_native_claim *c,
+        const frf_desktop_return *d, int desktop, int own, int native,
+        int display_lines, int had_data, uint32_t vbr, uint32_t copper)
+{
+    if (own || !desktop) { c->useful_run = 0; return native; }
+    int os_context = d->known && d->os_copper &&
+                     vbr == d->os_vbr && copper == d->os_copper;
+    if (!native || display_lines < 16 || !had_data || !copper || os_context) {
+        c->useful_run = 0;
+        return 0;
+    }
+    if (c->useful_run < 3u) ++c->useful_run;
+    return c->useful_run >= 3u;
 }
 #endif

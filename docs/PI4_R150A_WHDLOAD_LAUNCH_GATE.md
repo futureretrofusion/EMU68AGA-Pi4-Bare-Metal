@@ -1,0 +1,7 @@
+# R150A WHDLoad launch requester protection
+
+R150A extends R150 OSD and R149B/R149C ownership protection. The previous native-active flag counted display lines with bitplane fetches, including all-zero data. A validated external P96 display list now takes priority immediately. Before allowing a new native takeover of an external desktop, require at least 16 display lines, nonzero fetched bitplane data, a nonzero Copper pointer, and three consecutive qualifying frames. If a desktop VBR/Copper baseline is known, an exact match is not a new native screen. Changed Copper with the same VBR is accepted for NoVBRMove. Native boot is unchanged; once native owns HDMI, temporary blanking does not relinquish it. R149C exit restoration and explicit release remain in place.
+
+This is a bounded picture/context heuristic, not a direct WHDLoad process notification. Real hardware must confirm that the RTG requester is visible and clickable, that native startup is not blocked (especially palette-only or unusual low-line modes), and that exit/relaunch works. If it fails, capture actual HVS, VBR, Copper and frame evidence or add an explicit Amiga-side lifecycle notification. No changes to USB, RDB, chipset clock or HDMI timing.
+
+Host test: tests/test_pi4_r150a_launch_gate.c (10,000 zero-data requester frames, transient useful frames, four launch/exit cycles including NoVBRMove and 12,000 held game blanks).

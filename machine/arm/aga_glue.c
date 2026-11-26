@@ -2838,8 +2838,11 @@ void aga_chipset_main(void)
         uint32_t program_cop1lc = 0;
         int program_display_lines = 0;
         uint32_t desktop_copper = 0, frame_vbr = 0;
+        int frame_display_lines = 0, frame_had_data = 0;
         if (frame_pending) {
             native = aga_native_active(aga);
+            frame_display_lines = aga_last_frame_display_lines(aga);
+            frame_had_data = aga_last_frame_had_data(aga);
             desktop_copper = ((((uint32_t)aga_peek_reg(aga, 0x080) & 0x01ffu) << 16) |
                               ((uint32_t)aga_peek_reg(aga, 0x082) & 0xfffeu));
             frame_vbr = emu68_get_vbr();
@@ -2988,7 +2991,7 @@ void aga_chipset_main(void)
                     }
                 }
             }
-            aga_video_present(aga_framebuffer(aga), native, frame_vbr, desktop_copper);   /* completed frame; stable for 20 ms */
+            aga_video_present(aga_framebuffer(aga), native, frame_vbr, desktop_copper, frame_display_lines, frame_had_data);   /* completed frame; stable for 20 ms */
             uint32_t us = (uint32_t)(((cntvct() - t0) * 1000000u) / freq);
             aga_diag_set(AGA_D_FRAME_US, us);
             aga_diag_max(AGA_D_FRAME_US_WORST, us);

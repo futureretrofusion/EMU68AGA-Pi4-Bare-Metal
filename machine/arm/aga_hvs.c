@@ -579,6 +579,7 @@ static int       video_ok;
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
 static frf_rtg_handoff frf_rtg_display;
 static frf_desktop_return frf_desktop;
+static frf_native_claim frf_claim;
 static unsigned frf_rtg_return_requested;
 #endif
 
@@ -2640,9 +2641,10 @@ void aga_video_request_rtg_return(void)
 #endif
 }
 
-void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, uint32_t copper)
+void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, uint32_t copper,
+                       int display_lines, int had_data)
 {
-    (void)vbr; (void)copper;
+    (void)vbr; (void)copper; (void)display_lines; (void)had_data;
     if (!video_ok) return;
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
     /* P96 VideoCore.card writes DISPLIST1 independently on the 68k.
@@ -2657,13 +2659,23 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
                        live != frf_rtg_display.boot_list &&
                        live < DL_RAM_WORDS - 0x70u && list_len(live) > 0;
         unsigned was = frf_rtg_display.rtg_owns;
-        int rtg = frf_rtg_handoff_step(&frf_rtg_display,live,
-            LIST_A,LIST_B,native_active,external,cur_list != 0);
         int own = cur_list != 0 && (live == LIST_A || live == LIST_B);
         int desktop = external && !own; /* exclude firmware boot list */
+        /* R150A: a valid P96 requester must not disappear merely because
+           a dummy Copper list fetched zero-filled bitplanes. Qualify only
+           the RTG -> native edge, not any frame of an already running game. */
+        int claim = frf_native_claim_step(&frf_claim,&frf_desktop,
+            desktop || was,own,native_active,display_lines,had_data,vbr,copper);
+        int rtg = frf_rtg_handoff_step(&frf_rtg_display,live,
+            LIST_A,LIST_B,claim,external,cur_list != 0);
         int release = __atomic_exchange_n(&frf_rtg_return_requested, 0u, __ATOMIC_ACQ_REL);
+        /* Baseline learning: accept a zero-data desktop even if its dummy
+           bitplanes were active. Once known, keep the previous exit policy. */
+        int context_native = native_active;
+        if (desktop && !frf_desktop.known && !had_data) context_native = 0;
+        if (frf_desktop.release_latch && !own) context_native = claim;
         int restored = frf_desktop_return_step(&frf_desktop, desktop, own,
-            native_active, vbr, copper, release);
+            context_native, vbr, copper, release);
         if (restored) {
             frf_osd_frame(0);
             if (cur_list) {
@@ -2672,7 +2684,8 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
             }
             frf_rtg_display.rtg_owns = 1;
             frf_rtg_display.saw_native_off = !native_active;
-            frf_rtg_display.prev_native = !!native_active;
+            frf_rtg_display.prev_native = !!claim;
+            frf_claim.useful_run = 0;
             return;
         }
         if (rtg) {
@@ -2688,8 +2701,8 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
         /* A game can disable all bitplanes for arbitrarily many frames.
          * Keep flipping completed pages (including COLOR00) rather than
          * restoring the saved RTG list or freezing a rotating framebuffer. */
-        native_active = frf_native_present(native_active,
-            cur_list != 0 && (live == LIST_A || live == LIST_B),
+        native_active = frf_native_present(claim,
+            own,
             rtg, aga_program_mode && aga_program_rtg_yield);
     }
 #endif
