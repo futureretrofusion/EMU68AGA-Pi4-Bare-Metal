@@ -10,6 +10,9 @@
 #include <M68k.h>
 #include <support.h>
 #include <config.h>
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_dispatch.h"
+#endif
 #ifdef PISTORM_CLASSIC
 #define PS_PROTOCOL_IMPL
 #include "pistorm/ps_protocol.h"
@@ -349,6 +352,18 @@ void MainLoop()
         /* Load m68k context and last used PC counter into temporary register */ 
         LastPC = getLastPC();
         ctx = getCTX();
+
+#ifdef FRF_SNAP_DEV_CAPTURE
+        if(unlikely(frf_snap_take_request())){
+            /* At a translated-block boundary, not from a custom-register
+               abort. Save the live emulated register context first. */
+            M68K_SaveContext(ctx);
+            frf_snap_capture_dispatch(ctx,offsetof(struct M68KState,INTF),ctx->PC);
+            M68K_LoadContext(ctx);
+            setLastPC(~0u);
+            continue;
+        }
+#endif
 
 #ifndef PISTORM_ANY_MODEL
         if (unlikely(PC == 0)) {

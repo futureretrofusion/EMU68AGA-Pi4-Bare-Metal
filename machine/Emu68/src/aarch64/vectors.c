@@ -18,6 +18,9 @@ int frf_usb_early_startup_active(void) { return 0; }
 
 #ifdef AGA_PISTORM
 #include "aga_glue.h"
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_dispatch.h"
+#endif
 /* v19-v26 carry the 68k's SR, stack pointers, CACR and FPU control registers
    (M68k.h, REG_*_VN), reserved with -ffixed-vN. GCC 14 ignores that in
    auto-vectorised loops: 1.110's brightness table put all eight to work
@@ -65,6 +68,10 @@ static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
 {
     if (far != 0xDFF1F2u || size != 2) return 0;
     uint32_t v = (uint16_t)value;
+#ifdef FRF_SNAP_DEV_CAPTURE
+    /* Diagnostic only; explicit request, no guest-memory restore. */
+    if(v==0x5CFEu){frf_snap_request_capture();return 1;}
+#endif
     /* Selective 1%-precision scanline levels. Selector 0 PAL, 1 laced,
      * 2 NTSC, 3 top/bottom. Bit 1 must be clear. */
     if ((v & 0xFF02u) == 0x5000u) {
@@ -455,13 +462,10 @@ extern uint32_t aga_chip_size;
 #define FRF_CIAA_TOD_HZ 50u
 #define FRF_CIAB_TOD_HZ 15600u
 
-struct frf_vcia {
-    uint8_t pra, prb, ddra, ddrb;
-    uint16_t ta, tb, la, lb;
-    uint32_t tod, alarm, tod_latch;
-    uint8_t sdr, icr, imask, cra, crb;
-    uint8_t tod_latched, tod_running;
-};
+#include "frf_snap_vcia.h"
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_dispatch.h"
+#endif
 
 static struct frf_vcia frf_ciaa = {
     .pra = 0x00, .prb = 0xff, .ta = 0xffff, .tb = 0xffff,
@@ -744,6 +748,37 @@ void frf_vcia_service(void)
     frf_vcia_unlock();
 }
 
+#ifdef FRF_SNAP_DEV_CAPTURE
+int frf_vcia_snapshot_capture(struct frf_vcia_snapshot *dst)
+{
+    if(!dst)return 0;
+    frf_vcia_lock();
+    /* Avoid taking a state in the middle of the host keyboard wire protocol.
+       The pending physical input queue is not part of a WHDLoad game. */
+    int ok=!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
+           frf_kbd_qr==frf_kbd_qw;
+    if(ok){
+        memset(dst,0,sizeof *dst);
+        dst->cia[0]=frf_ciaa;dst->cia[1]=frf_ciab;
+        dst->e_frac=frf_vcia_e_frac;dst->a_tod_frac=frf_vcia_a_tod_frac;
+        dst->b_tod_frac=frf_vcia_b_tod_frac;dst->freq=frf_cntfrq();
+        dst->overlay=overlay;
+        dst->takeover_pending=__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+        ok=frf_vcia_snapshot_valid(dst,dst->freq);
+    }
+    frf_vcia_unlock();
+    return ok;
+}
+void frf_vcia_snapshot_rebase(uint64_t pause_ticks)
+{
+    frf_vcia_lock();
+    if(frf_vcia_last_tick)frf_vcia_last_tick+=pause_ticks;
+    if(frf_kbd_tx_active)frf_kbd_tx_done+=pause_ticks;
+    if(frf_kbd_ack_active)frf_kbd_ack_start+=pause_ticks;
+    if(frf_kbd_next_tick)frf_kbd_next_tick+=pause_ticks;
+    frf_vcia_unlock();
+}
+#endif
 static uint8_t frf_vcia_port_read_locked(struct frf_vcia *c, int is_a, unsigned port)
 {
     if (is_a && port == 0u) {

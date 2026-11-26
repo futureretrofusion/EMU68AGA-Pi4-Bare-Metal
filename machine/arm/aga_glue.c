@@ -18,6 +18,10 @@
 #include <string.h>
 #include "aga/chipset.h"
 #include "aga_glue.h"
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_dispatch.h"
+#include "frf_snap_pause.h"
+#endif
 #include "frf_potgor_model.h"
 #include "mmu.h"
 #include "A64.h"          /* MMU_* page attributes */
@@ -2197,6 +2201,72 @@ void free(void *p)
     if (p) tlsf_free(tlsf, p);
 }
 
+#ifdef FRF_SNAP_DEV_CAPTURE
+static unsigned frf_snap_gate,frf_snap_requested;
+static uint32_t frf_snap_last_crc,frf_snap_last_bytes;
+static int frf_snap_last_status;
+void frf_snap_request_capture(void)
+{
+    __atomic_store_n(&frf_snap_requested,1u,__ATOMIC_RELEASE);
+    __asm__ volatile("sev" ::: "memory");
+}
+int frf_snap_take_request(void)
+{
+    return __atomic_exchange_n(&frf_snap_requested,0u,__ATOMIC_ACQ_REL)!=0;
+}
+static uint32_t capture_hash(const uint8_t *p,size_t n)
+{
+    uint32_t h=2166136261u;
+    for(size_t i=0;i<n;i++)h=(h^p[i])*16777619u;
+    return h;
+}
+void frf_snap_capture_dispatch(const void *ctx,size_t ctx_bytes,uint32_t pc)
+{
+    /* Capture only: never writes guest memory, never restores disk or CPU.
+       This is a diagnostic for the rendezvous, not a game save slot. */
+    frf_snap_last_status=-1;
+    if(!ctx||!ctx_bytes||ctx_bytes>4096||!aga||!chip_va||!chip_size||
+       chip_size>(2u<<20)||!aga_enabled||core_idle)return;
+    size_t state_bytes=aga_state_size();
+    size_t n=ctx_bytes+sizeof(struct frf_vcia_snapshot)+state_bytes+chip_size;
+    uint8_t *buf=tlsf_malloc(tlsf,n);
+    if(!buf){frf_snap_last_status=-2;return;}
+    if(!frf_snap_start(&frf_snap_gate)){tlsf_free(tlsf,buf);return;}
+    uint64_t t0=cntvct(),limit=cntfrq()/5;
+    __asm__ volatile("sev" ::: "memory");
+    while(frf_snap_phase(&frf_snap_gate)==FRF_SNAP_REQUEST&&cntvct()-t0<limit)
+        __asm__ volatile("yield" ::: "memory");
+    if(frf_snap_phase(&frf_snap_gate)!=FRF_SNAP_HELD){
+        frf_snap_cancel(&frf_snap_gate);
+        __asm__ volatile("sev" ::: "memory");
+        tlsf_free(tlsf,buf);frf_snap_last_status=-3;return;
+    }
+    struct frf_vcia_snapshot cia;
+    if(!aga_disk_active(aga)&&frf_vcia_snapshot_capture(&cia)){
+        memcpy(buf,ctx,ctx_bytes);
+        memcpy(buf+ctx_bytes,&cia,sizeof cia);
+        uint8_t *state=buf+ctx_bytes+sizeof cia;
+        if(aga_state_save(aga,state,state_bytes)){
+            memcpy(state+state_bytes,chip_va,chip_size);
+            frf_snap_last_bytes=(uint32_t)n;
+            frf_snap_last_status=1;
+        }
+    }else frf_snap_last_status=-4;
+    frf_snap_release(&frf_snap_gate);
+    __asm__ volatile("sev" ::: "memory");
+    /* Wait until core3 has rebased the clocks, before resuming guest
+       dispatch. Compute the checksum outside the pause. */
+    uint64_t end_wait=cntvct();
+    while(frf_snap_phase(&frf_snap_gate)!=FRF_SNAP_IDLE && cntvct()-end_wait<limit)
+        __asm__ volatile("yield" ::: "memory");
+    if(frf_snap_phase(&frf_snap_gate)!=FRF_SNAP_IDLE)frf_snap_last_status=-5;
+    if(frf_snap_last_status==1)frf_snap_last_crc=capture_hash(buf,n);
+    else {frf_snap_last_crc=0;frf_snap_last_bytes=0;}
+    tlsf_free(tlsf,buf);
+    kprintf("[SNAPDEV] capture status=%d PC=%08x bytes=%u CRC=%08x\n",
+        frf_snap_last_status,pc,frf_snap_last_bytes,frf_snap_last_crc);
+}
+#endif
 void aga_chipset_main(void)
 {
   aga_evstream_on();                /* with aga.sleep, core 3's timed waits sleep (aga_glue.h) */
@@ -2380,6 +2450,22 @@ void aga_chipset_main(void)
     uint64_t act_seen = cntvct();
 
     while (aga_enabled) {
+#ifdef FRF_SNAP_DEV_CAPTURE
+        if(frf_snap_phase(&frf_snap_gate)==FRF_SNAP_REQUEST && frf_snap_ack(&frf_snap_gate)){
+            uint64_t parked=cntvct();
+            __asm__ volatile("sev" ::: "memory");
+            while(frf_snap_phase(&frf_snap_gate)==FRF_SNAP_HELD)
+                __asm__ volatile("yield" ::: "memory");
+            uint64_t resumed=cntvct(),delta=resumed-parked;
+            frf_vcia_snapshot_rebase(delta);
+            next_ticks+=delta;chunk_at+=delta;
+            if(blit_due)blit_due+=delta;
+            wd_deadline+=delta;act_seen+=delta;
+            beam_tick=resumed;
+            frf_snap_retire(&frf_snap_gate);
+            __asm__ volatile("sev" ::: "memory");
+        }
+#endif
         /* Sandbox mode only. In machine mode the whole system runs on the
            virtual chipset from boot, so there is no real chipset to fall back
            to - parking would kill the machine outright rather than recover it.

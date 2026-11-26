@@ -1,0 +1,9 @@
+# R151C standalone snapshot dispatch diagnostic
+
+Based on R151B (51f4992), preserving its OSD volume, status-only save/load slots and guarded range validator.
+
+Opt-in CMake FRF_SNAP_DEV_CAPTURE=ON enables the diagnostic command word 0x5CFE to 0xDFF1F2. Default OFF, not enabled for a deployable release. Command only queues a request; the 68k dispatcher calls M68K_SaveContext at a translated-block boundary, copies the architectural M68KState prefix (excludes asynchronous host flags and JIT metadata), and resumes via M68K_LoadContext. Core3 acknowledges at an unlocked loop boundary after finishing pending presentation. Pause/cancel/release use atomic state transitions with 200 ms acknowledgement timeout. Rebase CIA elapsed time and keyboard deadlines, chipset scheduling, blitter completion and watchdog clocks on resume. Refuse capture if ROM overlay, active floppy DMA, CIA takeover pending or keyboard transaction/queue busy. Copy exact virtual CIA registers and fractional clocks, chipset and Chip RAM into temporary ARM-owned memory; diagnostic computes checksum and discards the image. No state file, guest RAM write or live restore occurs. No claim of full-device quiescence; USB host and independent DMA are not suspended. Not a usable save-state feature, and the OSD remains NOT READY.
+
+Tests: 100,000 concurrent rendezvous cycles incl cancellation races; CIA validation; opt-in ARM64 link and map; default-off build. Hardware capture not yet tested. Next: connect validated live WHDLoad range manifest and startup/cleanup protocol, isolate disk/device operations, register game identity and four allocated buffers, implement validated restore + JIT epoch/cache invalidation and display/audio restart, then persistent compressed files and usable OSD controls.
+
+Never restore OS memory or enable load simply because capture compiled.
