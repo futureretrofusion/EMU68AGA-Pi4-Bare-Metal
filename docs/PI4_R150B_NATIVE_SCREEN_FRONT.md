@@ -1,0 +1,5 @@
+# R150B native application screen front
+
+R150A used COP1LC and VBR as a desktop identity veto. AmigaOS-managed native views can share these values. R150B includes COP2LC in the identity and permits a shared/zero Copper context to qualify after five successive frames containing nonzero bitplane data and a varied sampled playfield. The original three-frame path applies to a different nonzero Copper context. Sampling is limited to the completed playfield interior; letterbox pixels and alpha are ignored. Existing game blank hold and RTG return policy remain. This is a heuristic, not a direct graphics.library or WHDLoad lifecycle notification. A native screen behind an RTG screen with persistent varied pixels could still be misclassified. Hardware tests must include AGS front/close, WHDLoad requester/start/exit, ordinary screen switching, and blanking. If unsuccessful, instrument display ownership transitions or implement explicit guest-side notifications rather than adding game-specific exceptions.
+
+Host tests: test_pi4_r150b_native_front.c, test_pi4_r150a_launch_gate.c, test_pi4_r149c_desktop_return.c.

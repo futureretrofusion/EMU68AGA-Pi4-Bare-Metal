@@ -6,7 +6,7 @@ typedef struct { frf_rtg_handoff h; frf_desktop_return d; frf_native_claim c; } 
 static int present(State *s, uint32_t live,int own,int raw,int lines,int data,uint32_t vbr,uint32_t cop,int leave)
 {
  int external=live==RTG;
- int claim=frf_native_claim_step(&s->c,&s->d,external||s->h.rtg_owns,own,raw,lines,data,vbr,cop);
+ int claim=frf_native_claim_step(&s->c,&s->d,external||s->h.rtg_owns,own,raw,lines,data,vbr,cop,0);
  int rtg=frf_rtg_handoff_step(&s->h,live,NATIVE_A,NATIVE_B,claim,external,own);
  int ctx=raw;
  if(external&&!s->d.known&&!data)ctx=0;

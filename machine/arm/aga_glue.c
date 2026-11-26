@@ -2837,14 +2837,19 @@ void aga_chipset_main(void)
         int wmode = 0, wx = 0, wy = 0, ww = 0, wh = 0;
         uint32_t program_cop1lc = 0;
         int program_display_lines = 0;
-        uint32_t desktop_copper = 0, frame_vbr = 0;
+        uint64_t desktop_copper = 0;
+        uint32_t frame_vbr = 0;
+        int screen_x0=0,screen_x1=0,screen_y0=0,screen_y1=0;
         int frame_display_lines = 0, frame_had_data = 0;
         if (frame_pending) {
             native = aga_native_active(aga);
             frame_display_lines = aga_last_frame_display_lines(aga);
             frame_had_data = aga_last_frame_had_data(aga);
-            desktop_copper = ((((uint32_t)aga_peek_reg(aga, 0x080) & 0x01ffu) << 16) |
-                              ((uint32_t)aga_peek_reg(aga, 0x082) & 0xfffeu));
+            desktop_copper = ((((uint64_t)aga_peek_reg(aga, 0x084) & 0x01ffu) << 48) |
+                              (((uint64_t)aga_peek_reg(aga, 0x086) & 0xfffeu) << 32) |
+                              (((uint64_t)aga_peek_reg(aga, 0x080) & 0x01ffu) << 16) |
+                              ((uint64_t)aga_peek_reg(aga, 0x082) & 0xfffeu));
+            aga_last_frame_window(aga,&screen_x0,&screen_x1,&screen_y0,&screen_y1);
             frame_vbr = emu68_get_vbr();
             wmode = aga_window_mode(aga, &wx, &wy, &ww, &wh);
             if (aga_program_mode) {
@@ -2991,7 +2996,7 @@ void aga_chipset_main(void)
                     }
                 }
             }
-            aga_video_present(aga_framebuffer(aga), native, frame_vbr, desktop_copper, frame_display_lines, frame_had_data);   /* completed frame; stable for 20 ms */
+            aga_video_present(aga_framebuffer(aga), native, frame_vbr, desktop_copper, frame_display_lines, frame_had_data, screen_x0, screen_x1, screen_y0, screen_y1);   /* completed frame; stable for 20 ms */
             uint32_t us = (uint32_t)(((cntvct() - t0) * 1000000u) / freq);
             aga_diag_set(AGA_D_FRAME_US, us);
             aga_diag_max(AGA_D_FRAME_US_WORST, us);

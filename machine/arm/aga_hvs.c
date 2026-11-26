@@ -2641,10 +2641,11 @@ void aga_video_request_rtg_return(void)
 #endif
 }
 
-void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, uint32_t copper,
-                       int display_lines, int had_data)
+void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, uint64_t copper,
+                       int display_lines, int had_data,int x0,int x1,int y0,int y1)
 {
     (void)vbr; (void)copper; (void)display_lines; (void)had_data;
+    (void)x0; (void)x1; (void)y0; (void)y1;
     if (!video_ok) return;
 #if defined(FRF_VIRTUAL_AGA) && defined(FRF_RTG_HANDOFF)
     /* P96 VideoCore.card writes DISPLIST1 independently on the 68k.
@@ -2664,8 +2665,15 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
         /* R150A: a valid P96 requester must not disappear merely because
            a dummy Copper list fetched zero-filled bitplanes. Qualify only
            the RTG -> native edge, not any frame of an already running game. */
+        int picture=0;
+        if ((desktop || was) && !own && native_active && had_data) {
+            /* Woven output uses two contiguous rows per chipset line. */
+            if (frame_woven) {y0*=2;y1=y1*2+1;}
+            picture=frf_visible_picture(frame,AGA_OUT_W,
+                frame_woven?2*AGA_OUT_H:AGA_OUT_H,x0,x1,y0,y1);
+        }
         int claim = frf_native_claim_step(&frf_claim,&frf_desktop,
-            desktop || was,own,native_active,display_lines,had_data,vbr,copper);
+            desktop || was,own,native_active,display_lines,had_data,vbr,copper,picture);
         int rtg = frf_rtg_handoff_step(&frf_rtg_display,live,
             LIST_A,LIST_B,claim,external,cur_list != 0);
         int release = __atomic_exchange_n(&frf_rtg_return_requested, 0u, __ATOMIC_ACQ_REL);

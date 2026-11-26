@@ -71,13 +71,15 @@ static inline int frf_native_present(int native, int own_list, int rtg_owns, int
 /* Standalone WHDLoad may restore the desktop without re-writing its HVS
  * list. Track desktop context independently of blank frame count. */
 typedef struct {
-    uint32_t os_vbr, os_copper;
+    uint32_t os_vbr;
+    uint64_t os_copper;
     unsigned known, vbr_away, copper_away, restored, release_latch;
-    uint32_t candidate_vbr, candidate_copper;
+    uint32_t candidate_vbr;
+    uint64_t candidate_copper;
     unsigned desktop_stable;
 } frf_desktop_return;
 static inline int frf_desktop_return_step(frf_desktop_return *d,
-        int desktop, int own, int native, uint32_t vbr, uint32_t copper, int explicit_leave)
+        int desktop, int own, int native, uint32_t vbr, uint64_t copper, int explicit_leave)
 {
     if (explicit_leave) {
         d->release_latch = 1; d->restored = 0;
@@ -135,16 +137,43 @@ typedef struct {
 } frf_native_claim;
 static inline int frf_native_claim_step(frf_native_claim *c,
         const frf_desktop_return *d, int desktop, int own, int native,
-        int display_lines, int had_data, uint32_t vbr, uint32_t copper)
+        int display_lines, int had_data, uint32_t vbr, uint64_t copper, int picture)
 {
     if (own || !desktop) { c->useful_run = 0; return native; }
     int os_context = d->known && d->os_copper &&
                      vbr == d->os_vbr && copper == d->os_copper;
-    if (!native || display_lines < 16 || !had_data || !copper || os_context) {
+    /* OS-managed screens can share COP1LC, COP2LC and VBR. A varied
+       visible picture is stronger evidence than that register identity.
+       Blank/flat placeholders do not get this override. */
+    if (!native || display_lines < 16 || !had_data ||
+        ((!copper || os_context) && !picture)) {
         c->useful_run = 0;
         return 0;
     }
-    if (c->useful_run < 3u) ++c->useful_run;
-    return c->useful_run >= 3u;
+    unsigned needed = (!copper || os_context) ? 5u : 3u;
+    if (c->useful_run < needed) ++c->useful_run;
+    return c->useful_run >= needed;
+}
+/* Sample the interior of the actual playfield, not the black letterbox.
+ * Ignore alpha and require multiple samples different from the first.
+ * The sampler reads only a completed frame, never modifies any page. */
+static inline int frf_visible_picture(const uint32_t *frame,int width,int height,
+                                      int x0,int x1,int y0,int y1)
+{
+    if(!frame || width<=0 || height<=0) return 0;
+    if(x0<0)x0=0;
+    if(y0<0)y0=0;
+    if(x1>width)x1=width;
+    if(y1>=height)y1=height-1;
+    if(x1-x0<16 || y1-y0<15) return 0;
+    int dx=x1-x0,dy=y1-y0+1;
+    uint32_t base=frame[(y0+dy/8)*width+x0+dx/8]&0xffffffu;
+    unsigned diff=0, same=0;
+    for(int j=1;j<=7;j++)
+        for(int i=1;i<=15;i++){
+            uint32_t v=frame[(y0+dy*j/8)*width+x0+dx*i/16]&0xffffffu;
+            if(v!=base)++diff;else ++same;
+        }
+    return diff>=4 && same>=1;
 }
 #endif
