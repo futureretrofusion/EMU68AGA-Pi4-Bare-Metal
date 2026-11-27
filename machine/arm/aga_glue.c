@@ -23,6 +23,7 @@
 #include "frf_snap_pause.h"
 #include "frf_snap_discover.h"
 #include "frf_snap_slot.h"
+#include "frf_snap_status.h"
 #include "support.h"
 #ifdef FRF_PI4_XHCI_HID
 #include "../Emu68/src/frf_usb/frf_usb_mass.h"
@@ -2341,9 +2342,15 @@ static void snap_prepare(void)
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
     uint32_t bytes=snap_candidate_n*FRF_SLOT_BYTES;
     struct frf_snap_range slots={snap_slot_candidate,bytes};
-    if(!bytes||(snap_slot_candidate&7)||!snap_map(slots.addr,bytes,0)||
-       !frf_snap_walk_headers(snap_headers,snap_nheaders,snap_read,snap_map,0,&snap_baseline)||
-       !snap_slots_in_header(slots.addr,bytes))goto fail;
+    int reason=FRF_SNAP_REG_ARGS;
+    if(!bytes||(snap_slot_candidate&7)||!snap_nheaders||snap_nheaders>FRF_SNAP_HDR_MAX)goto fail;
+    reason=FRF_SNAP_REG_MAP;
+    if(!snap_map(slots.addr,bytes,0))goto fail;
+    reason=FRF_SNAP_REG_LIST;
+    if(!frf_snap_walk_headers(snap_headers,snap_nheaders,snap_read,snap_map,0,&snap_baseline)||!snap_baseline.n)goto fail;
+    reason=FRF_SNAP_REG_OWNER;
+    if(!snap_slots_in_header(slots.addr,bytes))goto fail;
+    reason=FRF_SNAP_REG_OVERLAP;
     for(size_t i=0;i<snap_baseline.n;i++)
         if(frf_snap_range_overlap(slots,snap_baseline.r[i]))goto fail;
     for(unsigned i=0;i<snap_nheaders;i++)
@@ -2356,8 +2363,10 @@ static void snap_prepare(void)
     kprintf("[SNAP] registered %u slots; baseline %u chunks\n",snap_candidate_n,(unsigned)snap_baseline.n);
     return;
 fail:
-    snap_baseline.n=0;__atomic_store_n(&snap_status,-1,__ATOMIC_RELEASE);
-    kprintf("[SNAP] invalid slot registration or memory baseline\n");
+    snap_baseline.n=0;__atomic_store_n(&snap_status,reason,__ATOMIC_RELEASE);
+    kprintf("[SNAP] registration refused: %d, addr=%08x, bytes=%u, headers=%u\n",
+            reason,slots.addr,slots.bytes,snap_nheaders);
+    aga_diag_log(frf_snap_readiness(0,1,reason));
 }
 static int snap_pc_ok(uint32_t pc,size_t ng)
 {
@@ -2506,7 +2515,7 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
     frf_snap_last_status=-1;
     if(!ctx||!ctx_bytes||ctx_bytes>4096||!aga||!chip_va||!chip_size||
        chip_size>(2u<<20)||!aga_enabled||core_idle){
-        if(op>=2)__atomic_store_n(&snap_status,-1,__ATOMIC_RELEASE);
+        if(op>=2)__atomic_store_n(&snap_status,FRF_SNAP_REG_OFF,__ATOMIC_RELEASE);
         return 0;
     }
     if(op==2){snap_prepare();return 0;}

@@ -20,6 +20,7 @@ int frf_usb_early_startup_active(void) { return 0; }
 #include "aga_glue.h"
 #ifdef FRF_SNAP_DEV_CAPTURE
 #include "frf_snap_dispatch.h"
+#include "frf_snap_status.h"
 #endif
 /* v19-v26 carry the 68k's SR, stack pointers, CACR and FPU control registers
    (M68k.h, REG_*_VN), reserved with -ffixed-vN. GCC 14 ignores that in
@@ -1393,7 +1394,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
         if(frf_snap_query){
             frf_snap_query=0;
             int st=frf_snap_slot_status();
-            *value=0xA500u|(st<0?0x80u:(unsigned)st&0x0fu)|(frf_snap_slot_count()<<4);
+            *value=frf_snap_status_word(st,frf_snap_slot_count());
             return 1;
         }
 #endif

@@ -15,6 +15,7 @@
 #include "aga_glue.h"
 #ifdef FRF_SNAP_DEV_CAPTURE
 #include "frf_snap_dispatch.h"
+#include "frf_snap_status.h"
 #endif
 #include "frf_pi4_post_versions.h"
 #if defined(FRF_PI4_XHCI_HID) && defined(FRF_VIRTUAL_AGA)
@@ -2600,7 +2601,15 @@ static void frf_osd_frame(int eligible)
             int v=aga_hdmi_volume_get()+d;
             aga_hdmi_volume(v< -1?-1:v>4?4:v);break;
         }
-        case OSD_STATE_SLOT: osd_slot=(osd_slot-1+d+4)%4+1;break;
+        case OSD_STATE_SLOT: {
+            int n=4;
+#ifdef FRF_SNAP_DEV_CAPTURE
+            unsigned count=frf_snap_slot_count();
+            if(count&&count<=4)n=(int)count;
+#endif
+            if(osd_slot>n)osd_slot=1;
+            osd_slot=(osd_slot-1+d+n)%n+1;break;
+        }
         /* No unsafe partial snapshot can be created or restored. */
         case OSD_STATE_SAVE:
 #ifdef FRF_SNAP_DEV_CAPTURE
@@ -2658,22 +2667,24 @@ static void frf_osd_render(uint32_t *dst)
         case OSD_STATE_SLOT:osd_num(buf,osd_slot);break;
         case OSD_STATE_SAVE:
 #ifdef FRF_SNAP_DEV_CAPTURE
-            if((unsigned)osd_slot<=frf_snap_slot_count()){
+            {
                 int st=frf_snap_slot_status();
-                v=st==2?"SAVING":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
-            }else v="NOT READY";
+                v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
+                if(!v)v=st==2?"SAVING":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+            }
 #else
-            v="NOT READY";
+            v="DISABLED";
 #endif
             break;
         case OSD_STATE_LOAD:
 #ifdef FRF_SNAP_DEV_CAPTURE
-            if((unsigned)osd_slot<=frf_snap_slot_count()){
+            {
                 int st=frf_snap_slot_status();
-                v=st==5?"LOADING":st==4?"LOADED":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
-            }else v="NOT READY";
+                v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
+                if(!v)v=st==5?"LOADING":st==4?"LOADED":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+            }
 #else
-            v="NOT READY";
+            v="DISABLED";
 #endif
             break;
         default:v="ESC";break;
