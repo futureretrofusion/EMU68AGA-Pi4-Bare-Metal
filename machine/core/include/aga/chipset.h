@@ -232,6 +232,9 @@ int      aga_state_save(const aga_t *a, void *dst, size_t bytes);
 int      aga_state_validate(const aga_t *a, const void *src, size_t bytes);
 int      aga_state_load(aga_t *a, const void *src, size_t bytes);
 uint16_t aga_state_intena(const aga_t *a);
+void     aga_audio_snapshot_resync(aga_t *a);
+int      aga_state_live_ready(const aga_t *a);
+int      aga_state_live_compatible(const aga_t *a,const void *src,size_t bytes);
 
 
 /* ---- DMA slot trace (build the core with -DAGA_TRACE) --------------------- */

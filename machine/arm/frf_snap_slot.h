@@ -3,12 +3,12 @@
 #define FRF_SNAP_SLOT_H
 #include "frf_snap_ranges.h"
 #define FRF_SLOT_MAGIC 0x46535331u /* FSS1 */
-#define FRF_SLOT_VERSION 0x00015104u
+#define FRF_SLOT_VERSION 0x00015201u
 #define FRF_SLOT_BYTES (40u<<20)
 #define FRF_SLOT_HDR_BYTES 4096u
 struct frf_slot_header {
  uint32_t magic,version,session,bytes,checksum,pc,slave,expmem;
- uint32_t ctx_bytes,cia_bytes,aga_bytes,chip_bytes,fast_bytes,nranges,header_checksum;
+ uint32_t ctx_bytes,cia_bytes,aga_bytes,chip_bytes,fast_bytes,nranges,header_checksum,slave_hash;
  struct frf_snap_range ranges[FRF_SNAP_RANGE_MAX];
 };
 static inline uint32_t frf_slot_hash(const uint8_t *p,size_t n){

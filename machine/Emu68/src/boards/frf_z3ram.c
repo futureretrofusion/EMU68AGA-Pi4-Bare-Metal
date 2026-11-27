@@ -11,6 +11,7 @@
 
 uintptr_t frf_z3ram_phys = 0;
 uint32_t  frf_z3ram_size = FRF_Z3RAM_BYTES;
+uint32_t frf_z3ram_guest_base;
 
 #ifndef FRF_PI4_R75_NO_Z3_RAM
 /* Original Pi3 RAM board is disabled for this Pi4 parity experiment
@@ -51,6 +52,7 @@ static void frf_z3ram_map(struct ExpansionBoard *board)
     mmu_map(frf_z3ram_phys, board->map_base, frf_z3ram_size,
             MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
     __asm__ volatile("dsb ish; isb" ::: "memory");
+    frf_z3ram_guest_base=board->map_base;
 }
 
 static struct ExpansionBoard frf_z3_board = {

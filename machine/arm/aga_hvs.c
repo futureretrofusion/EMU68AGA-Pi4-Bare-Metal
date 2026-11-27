@@ -2607,7 +2607,11 @@ static void frf_osd_frame(int eligible)
             if(e==FRF_OSD_SELECT)frf_snap_request_slot((unsigned)osd_slot-1);
 #endif
             break;
-        case OSD_STATE_LOAD: break;
+        case OSD_STATE_LOAD:
+#ifdef FRF_SNAP_DEV_CAPTURE
+            if(e==FRF_OSD_SELECT)frf_snap_request_load((unsigned)osd_slot-1);
+#endif
+            break;
         case OSD_CLOSE: osd_open=0;break;
         }
     }
@@ -2662,7 +2666,16 @@ static void frf_osd_render(uint32_t *dst)
             v="NOT READY";
 #endif
             break;
-        case OSD_STATE_LOAD:v="NOT READY";break;
+        case OSD_STATE_LOAD:
+#ifdef FRF_SNAP_DEV_CAPTURE
+            if((unsigned)osd_slot<=frf_snap_slot_count()){
+                int st=frf_snap_slot_status();
+                v=st==5?"LOADING":st==4?"LOADED":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+            }else v="NOT READY";
+#else
+            v="NOT READY";
+#endif
+            break;
         default:v="ESC";break;
         }
         osd_text(&f,x+w-8-osd_len(v)*OSD_CW,yy,v,0xFFFFD060u);

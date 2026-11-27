@@ -64,12 +64,16 @@ extern uint32_t EPOCH;
  * keep old sandbox, chipset and private commands behind their guard.
  * Called inside AGA_TRAP_GUARD in BOTH exception write-handler variants. */
 #if defined(AGA_PISTORM) && defined(FRF_VIRTUAL_AGA)
+#ifdef FRF_SNAP_DEV_CAPTURE
+static unsigned frf_snap_query;
+#endif
 static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
 {
     if (far != 0xDFF1F2u || size != 2) return 0;
     uint32_t v = (uint16_t)value;
 #ifdef FRF_SNAP_DEV_CAPTURE
     /* Diagnostic only; explicit request, no guest-memory restore. */
+    if(v==0x5CFDu){frf_snap_query=1;return 1;}
     if(v==0x5CFEu){frf_snap_request_capture();return 1;}
     if((v&0xFFE2u)==0x5C80u || (v&0xFFF2u)==0x5CA0u){
         frf_snap_protocol_word(v);return 1;
@@ -772,6 +776,22 @@ int frf_vcia_snapshot_capture(struct frf_vcia_snapshot *dst)
     frf_vcia_unlock();
     return ok;
 }
+int frf_vcia_snapshot_restore_if_idle(const struct frf_vcia_snapshot *s)
+{
+    if(!frf_vcia_snapshot_valid(s,frf_cntfrq()))return 0;
+    frf_vcia_lock();
+    int ok=!overlay&&!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
+           frf_kbd_qr==frf_kbd_qw&&
+           !__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+    if(ok){
+        frf_ciaa=s->cia[0];frf_ciab=s->cia[1];
+        frf_vcia_e_frac=s->e_frac;frf_vcia_a_tod_frac=s->a_tod_frac;frf_vcia_b_tod_frac=s->b_tod_frac;
+        /* Paula INTREQ is restored by the chipset image, not re-raised here.
+           Core3 rebases its wall clock when the held transaction releases. */
+    }
+    frf_vcia_unlock();
+    return ok;
+}
 void frf_vcia_snapshot_rebase(uint64_t pause_ticks)
 {
     frf_vcia_lock();
@@ -1369,6 +1389,14 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
 #ifdef FRF_VIRTUAL_AGA
     if (frf_vcia_read(far, size, value)) return 1;
     if (far == 0xDFF1F2 && size == 2) {
+#ifdef FRF_SNAP_DEV_CAPTURE
+        if(frf_snap_query){
+            frf_snap_query=0;
+            int st=frf_snap_slot_status();
+            *value=0xA500u|(st<0?0x80u:(unsigned)st&0x0fu)|(frf_snap_slot_count()<<4);
+            return 1;
+        }
+#endif
         *value = (uint64_t)aga_disk_status();
         return 1;
     }

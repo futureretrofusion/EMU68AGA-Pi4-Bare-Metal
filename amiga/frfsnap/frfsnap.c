@@ -24,11 +24,13 @@ static void value(ULONG v){
  for(int i=7;i>=0;i--){unsigned d=(v>>(4*i))&15;CTRL=(UWORD)(0x5C80|(d&1)|((d&14)<<1));}
 }
 static void cmd(unsigned c){CTRL=(UWORD)(0x5CA0|(c&1)|((c&6)<<1));}
+static UWORD status(void){CTRL=0x5CFD;return CTRL;}
 int main(int argc,char **argv){
  char b[64];ULONG addr=0,count=0;
  if(argc!=2){puts("Usage: FRFSnap START | STOP");return 20;}
+ if((status()&0xFF00)!=0xA500){puts("Matching FRF snapshot kernel not detected.");return 20;}
  LONG got=GetVar((STRPTR)VAR,(STRPTR)b,sizeof b-1,GVF_GLOBAL_ONLY);
- if(got>=0)b[got]=0;
+ if(got>=0){if(got>=(LONG)sizeof b){puts("Slot record too long.");return 20;}b[got]=0;}
  if(!strcmp(argv[1],"STOP")){
    Disable();cmd(0);Enable();
    if(got<0){puts("No registered slots.");return 0;}
@@ -60,6 +62,16 @@ int main(int argc,char **argv){
    if(!(h->mh_Attributes&MEMF_CHIP)&&(ULONG)h->mh_Lower>=0x01000000UL){value((ULONG)h);cmd(2);}
  }
  value((ULONG)mem);cmd(1);value(SIZE|count);cmd(4);cmd(3);
+ UWORD st=0;
+ /* The dispatch boundary handles cmd(3); wait with OS allocations frozen. */
+ for(ULONG tries=0;tries<200000;tries++){
+   st=status();
+   if((st&0xFF00)!=0xA500||(st&0x80)||(st&15)==1)break;
+ }
+ int ok=(st&0xFF00)==0xA500&&!(st&0x80)&&(st&15)==1&&((st>>4)&7)==count;
+ if(!ok)cmd(0);
  Enable();Permit();
+ if(!ok){DeleteVar((STRPTR)VAR,GVF_GLOBAL_ONLY);FreeMem(mem,count*SIZE);puts("Registration refused; no slots enabled.");return 20;}
+ puts("Save/Load slots registered.");
  return 0;
 }

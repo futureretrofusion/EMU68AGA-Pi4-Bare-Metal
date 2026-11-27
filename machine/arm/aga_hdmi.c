@@ -1404,6 +1404,13 @@ void aga_hdmi_feed_steps(const aga_step_t *s, int n, uint64_t now, uint32_t cck_
    rate control. The wait reads only the clock and two flags on lines of
    their own (aga_glue.c's park explains why a polled line matters). Back to
    the park as soon as the chipset is wanted or the ring is off. */
+void aga_hdmi_snapshot_resync(void)
+{
+    /* Core3 is the sole feed owner. The next feed clears stale ring lead,
+       resets filters/resampler and starts from restored Paula samples. */
+    blep_live=0;
+    __atomic_store_n(&idle,1,__ATOMIC_RELEASE);
+}
 void aga_hdmi_pump(void)
 {
     static int16_t zeros[2 * 64];
