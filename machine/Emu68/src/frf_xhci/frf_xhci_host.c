@@ -38,6 +38,7 @@
 #include "frf_r129_wireless_policy.h"
 #include "frf_r153b_pad_wake.h"
 #include "frf_r153c_pad_resync.h"
+#include "frf_r154b_pairing.h"
 #include "frf_native_usb_input.h"
 #include "frf_usb_boot.h"
 
@@ -388,6 +389,7 @@ static void frf_r130_post_hid_discovered(void)
 #define R121_HID_IF_MAX 4U
 struct R121HIDIf {
     uint32_t iface, protocol, subclass, ep, mps, interval, report_length;
+    uint32_t out_ep,out_mps,out_interval;
 };
 static struct R121HIDIf g_r121_hid_if[R121_HID_IF_MAX];
 static uint32_t g_r121_hid_if_count;
@@ -442,6 +444,7 @@ static uint32_t g_r136_external_known[R97_MAX_EXTERNAL_HUBS];
 static uint64_t g_r136_external_next_poll;
 #endif
 static uint32_t g_r135_new_ring_epoch;
+static struct frf_pairing_guard g_pairing[1u+R97_MAX_EXTERNAL_HUBS][16];
 
 
 #if defined(FRF_PI4_NATIVE_HOTPLUG_PROBE)
@@ -2407,8 +2410,13 @@ static void frf_r99_monitor_root_port(void)
             frf_r135_hid_pending_mask|=events;
             for(uint32_t port=1u;port<=limit;port++)
                 if(events&(1u<<port)) {
-                    g_r135_hid_retry[0][port]=0u;
-                    g_r135_hid_next_retry[0][port]=0u;
+                    if(frf_r153b_pad_port(0u,port)){
+                        frf_pairing_edge(&g_pairing[0][port],now,hz,!!(now_attached&(1u<<port)));
+                        if(!(now_attached&(1u<<port)))g_r135_hid_next_retry[0][port]=0;
+                    }else{
+                        g_r135_hid_retry[0][port]=0u;
+                        g_r135_hid_next_retry[0][port]=0u;
+                    }
                 }
 #endif
             frf_r134_hub_connect_events+=__builtin_popcount(arrivals);
@@ -2775,6 +2783,11 @@ static int hub_parse_child(struct FRFXHCIHubDeviceInfo *d,
                 h->mps=((uint32_t)g_ctrl_buffer[off+4u]|
                         ((uint32_t)g_ctrl_buffer[off+5u]<<8))&0x7ffu;
                 h->interval=g_ctrl_buffer[off+6u];
+            }else if(!(addr&0x80u)&&(attr&3u)==3u&&!h->out_ep){
+                h->out_ep=addr&15u;
+                h->out_mps=((uint32_t)g_ctrl_buffer[off+4u]|
+                            ((uint32_t)g_ctrl_buffer[off+5u]<<8))&0x7ffu;
+                h->out_interval=g_ctrl_buffer[off+6u];
             }
         }
         if (type==USB_DT_INTERFACE && len>=9U) {
@@ -3211,8 +3224,13 @@ static void frf_r136_monitor_external(void)
             frf_r136_external_pending[k]|=events;
             for(uint32_t port=1u;port<=hub->ports && port<16u;port++)
                 if(events&(1u<<port)) {
-                    g_r135_hid_retry[k+1u][port]=0u;
-                    g_r135_hid_next_retry[k+1u][port]=0u;
+                    if(frf_r153b_pad_port(hub->slot,port)){
+                        frf_pairing_edge(&g_pairing[k+1u][port],now,hz,!!(updated&(1u<<port)));
+                        if(!(updated&(1u<<port)))g_r135_hid_next_retry[k+1u][port]=0;
+                    }else{
+                        g_r135_hid_retry[k+1u][port]=0u;
+                        g_r135_hid_next_retry[k+1u][port]=0u;
+                    }
                 }
             kprintf("[R136-HID] hub%u slot%u changed=%04x attached=%04x removed=%04x\n",
                     k,hub->slot,events,connected,removed);
@@ -3395,8 +3413,14 @@ static void frf_r135_hotplug_service(void)
         uint32_t bit=1u<<port;
         if(!(pending&bit))continue;
         int pad_only=frf_r153b_pad_port(parent_slot,port);
-        if(!frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only))continue;
-        if(g_r135_hid_next_retry[parent][port] && now<g_r135_hid_next_retry[parent][port])continue;
+        if(attached_mask&bit){
+            if(pad_only&&!frf_pairing_service(&g_pairing[parent][port],now,1)){
+                __atomic_store_n(&frf_r154a_resync_status,6,__ATOMIC_RELEASE);
+                continue;
+            }
+            if(!frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only))continue;
+            if(g_r135_hid_next_retry[parent][port] && now<g_r135_hid_next_retry[parent][port])continue;
+        }else if(g_r135_hid_next_retry[parent][port]&&now<g_r135_hid_next_retry[parent][port])continue;
         frf_r135_hid_last_port=port;
         uint32_t index=FRF_NATIVE_HID_MAX,found=0u;
         for(uint32_t i=0u;i<g_native_count;i++) {
@@ -3518,6 +3542,7 @@ static void frf_r135_hotplug_service(void)
         }
         uint32_t speed=0u,configured=0u,addressed=0u;
         frf_r135_hid_last_stage=3u;
+        if(pad_only)frf_pairing_reset(&g_pairing[parent][port],host_counter(),hz);
         int reset_ok=hub_reset_downstream_port(port,&speed);
         /* A failed EP0 request still consumes software TRBs. Keep the
          * root-hub control ring synchronized even when reset fails. */
@@ -3542,6 +3567,22 @@ static void frf_r135_hotplug_service(void)
                 frf_r135_hid_last_stage=5u;
                 int parsed=hub_parse_child(&d,&ie,&oe,&im,&om,&cfg,
                                    &he,&hm,&hi,&iface);
+                if(parsed&&found==1u&&h->protocol==0u&&
+                   !d.mass_storage&&!d.is_hub&&
+                   frf_pad_same_receiver(h->vid,h->pid,d.vid,d.pid,h->protocol)){
+                    /* The first HID interface is not necessarily the original
+                       gamepad interface, especially after radio pairing. */
+                    for(unsigned j=0;j<g_r121_hid_if_count;j++){
+                        const struct R121HIDIf *f=&g_r121_hid_if[j];
+                        if(f->iface!=h->interface||f->protocol!=0u||!f->ep||!f->mps)continue;
+                        iface=f->iface;he=f->ep;hm=f->mps;hi=f->interval;
+                        d.interface_class=USB_CLASS_HID;d.interface_protocol=0u;
+                        g_r91_last_report_descriptor_length=f->report_length;
+                        g_r96_hid_out_ep=f->out_ep;g_r96_hid_out_mps=f->out_mps;
+                        g_r96_hid_out_interval=f->out_interval;
+                        break;
+                    }
+                }
                 if(parsed && !d.mass_storage && !d.is_hub &&
                    d.vid==h->vid && d.pid==h->pid &&
                    found>1u) {
@@ -3593,7 +3634,7 @@ static void frf_r135_hotplug_service(void)
                         if(h->protocol==0u){
                             extern int frf_r153c_pad_init(unsigned,unsigned,int);
                             int ready=frf_r153c_pad_init(index,h->interface,1);
-                            __atomic_store_n(&frf_r154a_resync_status,ready?3:4,__ATOMIC_RELEASE);
+                            __atomic_store_n(&frf_r154a_resync_status,ready?3:7,__ATOMIC_RELEASE);
                             kprintf("[R153C-PAD] reinit VID:PID=%04x:%04x ready=%u\n",h->vid,h->pid,ready);
                         }
                         configured=1u;

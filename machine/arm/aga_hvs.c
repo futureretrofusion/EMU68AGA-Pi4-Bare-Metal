@@ -2564,11 +2564,11 @@ static char *osd_num(char *p, int v)
 
 enum { OSD_LOOK, OSD_SCALE, OSD_ZOOM, OSD_SCAN, OSD_SCAN_SHAPE,
        OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_VOLUME, OSD_STATE_SLOT,
-       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_PAD_RESYNC, OSD_PAD_ID, OSD_PAD_RX, OSD_CLOSE, OSD_N };
+       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_PAD_RESYNC, OSD_PAD_ID, OSD_PAD_RX, OSD_PAD_STAGE, OSD_CLOSE, OSD_N };
 static const char *const osd_label[OSD_N] = {
     "LOOK", "SCALE", "SIZE", "SCANLINES", "SCAN SHAPE",
     "SOFT H", "SOFT V", "CRT MASK", "HDMI VOLUME", "STATE SLOT",
-    "SAVE STATE", "LOAD STATE", "PAD RESYNC", "PAD USB ID", "PAD INPUT RX", "CLOSE"
+    "SAVE STATE", "LOAD STATE", "PAD RESYNC", "PAD USB ID", "PAD INPUT RX", "PAD USB STAGE", "CLOSE"
 };
 static int osd_open,osd_row,osd_slot=1;
 static int osd_clamp(int v,int hi) {return v<0?0:v>hi?hi:v;}
@@ -2696,7 +2696,7 @@ static void frf_osd_render(uint32_t *dst)
         case OSD_PAD_RESYNC:{
             extern volatile uint32_t frf_r154a_resync_status;
             unsigned st=__atomic_load_n(&frf_r154a_resync_status,__ATOMIC_ACQUIRE);
-            v=st==1?"QUEUED":st==2?"NO SAFE PORT":st==3?"REINIT OK":st==4?"REINIT FAIL":st==5?"PAD INPUT OK":"ENTER";
+            v=st==1?"QUEUED":st==2?"NO SAFE PORT":st==3?"REINIT OK":st==4?"REINIT FAIL":st==5?"PAD INPUT OK":st==6?"PAIR WAIT":st==7?"BAD HID DESC":"ENTER";
             break;
         }
         case OSD_PAD_ID:{
@@ -2709,6 +2709,13 @@ static void frf_osd_render(uint32_t *dst)
         case OSD_PAD_RX:{
             extern volatile uint32_t frf_r91_pad_accepted;
             osd_num(buf,(int)(__atomic_load_n(&frf_r91_pad_accepted,__ATOMIC_ACQUIRE)%10000000u));
+            break;
+        }
+        case OSD_PAD_STAGE:{
+            extern volatile uint32_t frf_r135_hid_last_stage;
+            unsigned stage=__atomic_load_n(&frf_r135_hid_last_stage,__ATOMIC_ACQUIRE);
+            const char *hex="0123456789ABCDEF";
+            buf[0]=hex[(stage>>4)&15];buf[1]=hex[stage&15];buf[2]=0;
             break;
         }
         default:v="ESC";break;
