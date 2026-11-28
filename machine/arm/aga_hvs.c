@@ -2564,11 +2564,11 @@ static char *osd_num(char *p, int v)
 
 enum { OSD_LOOK, OSD_SCALE, OSD_ZOOM, OSD_SCAN, OSD_SCAN_SHAPE,
        OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_VOLUME, OSD_STATE_SLOT,
-       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_CLOSE, OSD_N };
+       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_PAD_RESYNC, OSD_PAD_ID, OSD_PAD_RX, OSD_CLOSE, OSD_N };
 static const char *const osd_label[OSD_N] = {
     "LOOK", "SCALE", "SIZE", "SCANLINES", "SCAN SHAPE",
     "SOFT H", "SOFT V", "CRT MASK", "HDMI VOLUME", "STATE SLOT",
-    "SAVE STATE", "LOAD STATE", "CLOSE"
+    "SAVE STATE", "LOAD STATE", "PAD RESYNC", "PAD USB ID", "PAD INPUT RX", "CLOSE"
 };
 static int osd_open,osd_row,osd_slot=1;
 static int osd_clamp(int v,int hi) {return v<0?0:v>hi?hi:v;}
@@ -2621,6 +2621,9 @@ static void frf_osd_frame(int eligible)
             if(e==FRF_OSD_SELECT&&frf_snap_request_load((unsigned)osd_slot-1))osd_open=0;
 #endif
             break;
+        case OSD_PAD_RESYNC:
+            if(e==FRF_OSD_SELECT)__atomic_store_n(&frf_native_usb_pad_resync_pending,1u,__ATOMIC_RELEASE);
+            break;
         case OSD_CLOSE: osd_open=0;break;
         }
     }
@@ -2670,7 +2673,10 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==2?"SAVING":st==-2?"NO GAME":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                if(!v){
+                    unsigned why=frf_snap_detail();
+                    v=st==2?"SAVING":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                }
             }
 #else
             v="DISABLED";
@@ -2687,6 +2693,24 @@ static void frf_osd_render(uint32_t *dst)
             v="DISABLED";
 #endif
             break;
+        case OSD_PAD_RESYNC:{
+            extern volatile uint32_t frf_r154a_resync_status;
+            unsigned st=__atomic_load_n(&frf_r154a_resync_status,__ATOMIC_ACQUIRE);
+            v=st==1?"QUEUED":st==2?"NO SAFE PORT":st==3?"REINIT OK":st==4?"REINIT FAIL":st==5?"PAD INPUT OK":"ENTER";
+            break;
+        }
+        case OSD_PAD_ID:{
+            extern volatile uint32_t frf_r91_last_pad_vidpid;
+            uint32_t id=__atomic_load_n(&frf_r91_last_pad_vidpid,__ATOMIC_ACQUIRE);
+            const char *hex="0123456789ABCDEF";unsigned j=0;
+            for(int k=7;k>=0;k--){buf[j++]=hex[(id>>(4*k))&15];if(k==4)buf[j++]=':';}
+            buf[j]=0;break;
+        }
+        case OSD_PAD_RX:{
+            extern volatile uint32_t frf_r91_pad_accepted;
+            osd_num(buf,(int)(__atomic_load_n(&frf_r91_pad_accepted,__ATOMIC_ACQUIRE)%10000000u));
+            break;
+        }
         default:v="ESC";break;
         }
         osd_text(&f,x+w-8-osd_len(v)*OSD_CW,yy,v,0xFFFFD060u);

@@ -555,6 +555,7 @@ volatile uint32_t frf_r153b_pad_kicks,frf_r153b_pad_ep_faults;
 volatile uint32_t frf_r153b_pad_wake_reports,frf_r153b_pad_port_resumes;
 volatile uint32_t frf_r153b_pad_port_disabled,frf_r153b_pad_last_ep_state;
 volatile uint32_t frf_r153b_pad_reenum_retry;
+volatile uint32_t frf_r154a_resync_status;
 
 /* A synchronous command during live HID polling can race completions from
    other devices. Retain their xHCI transfer events rather than silently
@@ -2055,6 +2056,7 @@ int frf_xhci_host_native_poll_any(void *dst,uint32_t capacity,
             h->recover_count=0u;
             frf_r92_recovery_state[i]=0u;
             uint32_t bytes=td_len-residual;
+
             if(h->protocol==0u&&was_idle&&bytes){
                 ++frf_r153b_pad_wake_reports;
                 kprintf("[R153B-PAD] slot%u report resumed after idle (%u bytes)\n",h->slot,bytes);
@@ -3331,6 +3333,12 @@ void frf_xhci_host_pad_resync(void)
 {
     if(host_cpu()!=1u)return;
     unsigned queued=0;
+    g_r99_root_next_check=0;
+    frf_r99_monitor_root_port();
+#if defined(FRF_PI4_NATIVE_HOTPLUG_EXTERNAL)
+    g_r136_external_next_poll=0;
+    frf_r136_monitor_external();
+#endif
     for(unsigned i=0;i<g_native_count;i++){
         struct NativeHID *h=&g_native_hid[i];
         unsigned port=h->hub_port,parent=0,bit;
@@ -3355,6 +3363,7 @@ void frf_xhci_host_pad_resync(void)
         g_r135_hid_next_retry[parent][port]=0;
         ++queued;
     }
+    __atomic_store_n(&frf_r154a_resync_status,queued?1:2,__ATOMIC_RELEASE);
     kprintf("[R153C-PAD] manual resync queued %u receiver(s)\n",queued);
 }
 static void frf_r135_hotplug_service(void)
@@ -3584,6 +3593,7 @@ static void frf_r135_hotplug_service(void)
                         if(h->protocol==0u){
                             extern int frf_r153c_pad_init(unsigned,unsigned,int);
                             int ready=frf_r153c_pad_init(index,h->interface,1);
+                            __atomic_store_n(&frf_r154a_resync_status,ready?3:4,__ATOMIC_RELEASE);
                             kprintf("[R153C-PAD] reinit VID:PID=%04x:%04x ready=%u\n",h->vid,h->pid,ready);
                         }
                         configured=1u;
@@ -3611,6 +3621,7 @@ static void frf_r135_hotplug_service(void)
                     port,g_slot_id,found);
         }
         if(!configured) {
+            if(pad_only)__atomic_store_n(&frf_r154a_resync_status,4,__ATOMIC_RELEASE);
             ++frf_r135_hid_failed;
             if(g_r135_hid_retry[parent][port]<255u)++g_r135_hid_retry[parent][port];
             unsigned delay=frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only);

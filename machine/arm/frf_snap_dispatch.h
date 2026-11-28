@@ -11,6 +11,7 @@ void frf_snap_protocol_word(unsigned word);
 int frf_snap_request_slot(unsigned slot);
 int frf_snap_request_load(unsigned slot);
 unsigned frf_snap_slot_count(void);
+unsigned frf_snap_detail(void);
 void frf_snap_desktop_observe(int desktop);
 unsigned frf_snap_slot_used(unsigned slot);
 int frf_snap_slot_status(void);

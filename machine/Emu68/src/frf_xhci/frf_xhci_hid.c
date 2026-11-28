@@ -442,6 +442,9 @@ void frf_pi4_xhci_hid_main(void)
                 frf_r91_last_pad_report_bytes=got;
                 if(frf_native_usb_pad_report_for(device,report,got)) {
                     ++frf_r91_pad_accepted;
+                    extern volatile uint32_t frf_r154a_resync_status;
+                    if(__atomic_load_n(&frf_r154a_resync_status,__ATOMIC_ACQUIRE)==3)
+                        __atomic_store_n(&frf_r154a_resync_status,5,__ATOMIC_RELEASE);
                     frf_sdlog_xhci_stage=72u;
                 }
             } else if(proto==2u && got>=3u) {

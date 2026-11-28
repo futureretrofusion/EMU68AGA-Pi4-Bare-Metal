@@ -17,8 +17,8 @@ static inline const char *frf_snap_readiness(unsigned slots,unsigned slot,int st
         case FRF_SNAP_REG_OWNER:return "MEM OWNER FAIL";
         case FRF_SNAP_REG_OVERLAP:return "MEM OVERLAP";
         case FRF_SNAP_REG_OFF:return "CHIPSET OFF";
-        case FRF_SNAP_REG_NO_POOL:return "NO SNAP RAM";
-        default:return st<0?"REG REFUSED":"WAIT DESKTOP";
+        case FRF_SNAP_REG_NO_POOL:return "WHD HOOK NEEDED";
+        default:return st<0?"REG REFUSED":"WHD HOOK NEEDED";
         }
     }
     if(slot>slots)return "UNAVAILABLE";

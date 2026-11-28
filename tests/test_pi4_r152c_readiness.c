@@ -3,7 +3,7 @@
 #include <string.h>
 #include "../machine/arm/frf_snap_status.h"
 int main(void){
- assert(!strcmp(frf_snap_readiness(0,1,0),"WAIT DESKTOP"));
+ assert(!strcmp(frf_snap_readiness(0,1,0),"WHD HOOK NEEDED"));
  assert(!strcmp(frf_snap_readiness(0,1,6),"REGISTERING"));
  assert(!strcmp(frf_snap_readiness(0,1,-8),"RAM MAP FAIL"));
  assert(!strcmp(frf_snap_readiness(0,1,-9),"MEM LIST FAIL"));
