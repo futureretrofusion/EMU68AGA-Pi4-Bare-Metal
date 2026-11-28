@@ -2613,12 +2613,12 @@ static void frf_osd_frame(int eligible)
         /* No unsafe partial snapshot can be created or restored. */
         case OSD_STATE_SAVE:
 #ifdef FRF_SNAP_DEV_CAPTURE
-            if(e==FRF_OSD_SELECT)frf_snap_request_slot((unsigned)osd_slot-1);
+            if(e==FRF_OSD_SELECT&&frf_snap_request_slot((unsigned)osd_slot-1))osd_open=0;
 #endif
             break;
         case OSD_STATE_LOAD:
 #ifdef FRF_SNAP_DEV_CAPTURE
-            if(e==FRF_OSD_SELECT)frf_snap_request_load((unsigned)osd_slot-1);
+            if(e==FRF_OSD_SELECT&&frf_snap_request_load((unsigned)osd_slot-1))osd_open=0;
 #endif
             break;
         case OSD_CLOSE: osd_open=0;break;
@@ -2670,7 +2670,7 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==2?"SAVING":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                if(!v)v=st==2?"SAVING":st==-2?"NO GAME":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
             }
 #else
             v="DISABLED";
@@ -2681,7 +2681,7 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==5?"LOADING":st==4?"LOADED":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+                if(!v)v=st==5?"LOADING":st==4?"LOADED":st==-2?"GAME CHANGED":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
             }
 #else
             v="DISABLED";
@@ -2755,6 +2755,10 @@ void aga_video_present(const uint32_t *frame, int native_active, uint32_t vbr, u
         if (frf_desktop.release_latch && !own) context_native = claim;
         int restored = frf_desktop_return_step(&frf_desktop, desktop, own,
             context_native, vbr, copper, release);
+#ifdef FRF_SNAP_DEV_CAPTURE
+        frf_snap_desktop_observe((rtg||restored)&&
+            (!frf_desktop.known||vbr==frf_desktop.os_vbr)&&!claim);
+#endif
         if (restored) {
             frf_osd_frame(0);
             if (cur_list) {

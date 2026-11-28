@@ -27,7 +27,7 @@ static inline int frf_snap_walk_headers(const uint32_t *hdr,size_t nh,
     if(!nh||nh>FRF_SNAP_HDR_MAX||!rd||!map)return 0;
     for(size_t i=0;i<nh;i++){
         uint32_t h=hdr[i],c,l,hi;
-        if(h<0x01000000u||h>0xffffffe0u||!map(h,32,u)||
+        if(h<0x100u||h>0xffffffe0u||(h&1u)||
            !rd(h+16,&c,u)||!rd(h+20,&l,u)||!rd(h+24,&hi,u)||
            l<0x01000000u||hi<=l||!map(l,hi-l,u))goto fail;
         uint32_t prev=l;

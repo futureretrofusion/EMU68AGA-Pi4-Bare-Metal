@@ -222,6 +222,11 @@ uintptr_t mmu_virt2phys(uintptr_t addr)
 }
 
 struct MemoryBlock *sys_memory;
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_auto.h"
+uintptr_t frf_snap_pool_phys;
+unsigned frf_snap_pool_count;
+#endif
 
 extern uint32_t vid_memory;
 extern uintptr_t vid_base;
@@ -345,6 +350,21 @@ void mmu_init()
             }
 #endif
 
+#ifdef FRF_SNAP_DEV_CAPTURE
+            /* Hidden from /memory and the guest: do not map this pool into
+               TTBR0. The existing privileged physical alias is sufficient. */
+            if(!frf_snap_pool_count && !(addr&4095u) && !(size&4095u)){
+                unsigned n=frf_auto_pool_count(size);
+                if(n){
+                    size-=(uintptr_t)n*FRF_AUTO_RESERVE;
+                    frf_snap_pool_phys=addr+size;
+                    frf_snap_pool_count=n;
+                    update_needed=1;
+                    kprintf("[BOOT] FRF private snapshot pool %p, %u slots\n",
+                            frf_snap_pool_phys,n);
+                }
+            }
+#endif
 #ifdef PISTORM_ANY_MODEL
             // Adjust base and size of the memory block
             if (addr < 0x01000000) {
