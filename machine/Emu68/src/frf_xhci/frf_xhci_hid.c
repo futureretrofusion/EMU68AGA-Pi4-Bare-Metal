@@ -482,6 +482,14 @@ void frf_pi4_xhci_hid_main(void)
                 frf_r82_completed[0],frf_r82_completed[1],frf_r82_completed[2],frf_r82_completed[3],
                 frf_r82_failed[0],frf_r82_failed[1],frf_r82_failed[2],frf_r82_failed[3],
                 frf_r83_last_slot,frf_r83_last_ep,frf_r83_last_cc);
+            extern volatile uint32_t frf_r153b_pad_kicks,frf_r153b_pad_ep_faults,
+                frf_r153b_pad_wake_reports,frf_r153b_pad_port_resumes,
+                frf_r153b_pad_port_disabled,frf_r153b_pad_last_ep_state,
+                frf_r153b_pad_reenum_retry;
+            if(gamepad)kprintf("[R153B-PAD] kicks=%u epFault=%u wakeRx=%u resume=%u disabled=%u epState=%u slowRetry=%u\n",
+                frf_r153b_pad_kicks,frf_r153b_pad_ep_faults,frf_r153b_pad_wake_reports,
+                frf_r153b_pad_port_resumes,frf_r153b_pad_port_disabled,
+                frf_r153b_pad_last_ep_state,frf_r153b_pad_reenum_retry);
             log_next=log_now+log_hz*5u;
         }
         for (unsigned i=0;i<16;i++) __asm__ volatile("yield");

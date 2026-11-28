@@ -36,6 +36,7 @@
 #include "frf_xhci_probe.h"
 #include "frf_xhci_host.h"
 #include "frf_r129_wireless_policy.h"
+#include "frf_r153b_pad_wake.h"
 #include "frf_native_usb_input.h"
 #include "frf_usb_boot.h"
 
@@ -345,7 +346,7 @@ struct NativeHID {
      * Retain stable HID indices across re-enumeration. */
     uint32_t hub_port, parent_hub_slot;
     uint32_t idle_noted;  /* R129: one diagnostic per outstanding idle TD */
-    uint64_t retry_after_cnt,pending_since_cnt;
+    uint64_t retry_after_cnt,pending_since_cnt,wake_checked_cnt;
     uint64_t pending;
     struct XHCIRing ring,ep0;
     uint8_t report[64] __attribute__((aligned(64)));
@@ -549,6 +550,10 @@ volatile uint32_t frf_r129_gamepad_idle_kept;
  * during a local address retry. Includes failures on shared-power hubs. */
 volatile uint32_t frf_r129_port_power_off_avoided;
 volatile uint32_t frf_r129_pad_recovery_kept_state;
+volatile uint32_t frf_r153b_pad_kicks,frf_r153b_pad_ep_faults;
+volatile uint32_t frf_r153b_pad_wake_reports,frf_r153b_pad_port_resumes;
+volatile uint32_t frf_r153b_pad_port_disabled,frf_r153b_pad_last_ep_state;
+volatile uint32_t frf_r153b_pad_reenum_retry;
 
 /* A synchronous command during live HID polling can race completions from
    other devices. Retain their xHCI transfer events rather than silently
@@ -844,7 +849,7 @@ static void event_ack(void)
     host_write64(g_rt + XHCI_RT_IR0 + XHCI_IR_ERDP, next | XHCI_ERDP_EHB);
 }
 
-static int event_wait(uint32_t wanted_type, uint32_t timeout_ms, struct XHCIEvent *out)
+static int event_wait(uint32_t wanted_type, uint64_t wanted_dma, uint32_t timeout_ms, struct XHCIEvent *out)
 {
     const uint64_t deadline = host_deadline_ms(timeout_ms);
     while (!host_timed_out(deadline)) {
@@ -860,7 +865,7 @@ static int event_wait(uint32_t wanted_type, uint32_t timeout_ms, struct XHCIEven
             frf_r58_note_event(e.status,e.control);
             event_ack();
             const uint32_t type = (control >> XHCI_TRB_TYPE_SHIFT) & 0x3FU;
-            if (type == wanted_type) {
+            if (type == wanted_type && (e.parameter&~15ULL)==(wanted_dma&~15ULL)) {
                 if (out)
                     *out = e;
                 return 1;
@@ -975,7 +980,7 @@ static int command_submit(uint32_t type, uint64_t parameter, uint32_t control_ex
     host_write32(g_db + 0U, 0U);
 
     struct XHCIEvent e;
-    if (!event_wait(XHCI_EVT_COMMAND, timeout_ms, &e)) {
+    if (!event_wait(XHCI_EVT_COMMAND, trb_dma, timeout_ms, &e)) {
         /* Capture after failed command; do not alter ring state. */
         frf_usb_cmd_crcr_at_timeout=host_read32(g_op+XHCI_OP_CRCR);
         host_cache_invalidate(&g_event_trbs[0],sizeof(g_event_trbs[0]));
@@ -1778,6 +1783,22 @@ int frf_xhci_host_native_interrupt_in_once(uint32_t index,
  * Both commands are CPU1-only, and concurrent Transfer Events are preserved
  * by the deferred queue above. No root-hub reset, PCIe reset, or AmigaOS
  * USB calls. */
+static unsigned frf_r153b_ep_state(const struct NativeHID *h)
+{
+    if(!h->slot||h->slot>=65u||h->dci<2u||h->dci>31u)return 0;
+    uint64_t dma=LE64(g_dcbaa[h->slot]);
+    if(!dma)return 0;
+    uint8_t *base=NULL;
+    if(dma==host_dma(g_device_context))base=g_device_context;
+    else for(unsigned b=0;b<R97_CHILD_CONTEXT_BANKS;b++)
+        if(dma==host_dma(g_child_device_context[b])){
+            base=g_child_device_context[b];break;
+        }
+    if(!base)return 0;
+    uint32_t *ep=(uint32_t *)(void *)(base+h->dci*g_context_size);
+    host_cache_invalidate(ep,g_context_size);
+    return LE32(ep[0])&7u;
+}
 static void frf_r92_schedule_recovery(unsigned i,uint32_t cc,int stop_first)
 {
     struct NativeHID *h=&g_native_hid[i];
@@ -1809,7 +1830,9 @@ static int frf_r92_recover_endpoint(unsigned i)
        endpoint before abandoning it. A STALL/USB transaction error has
        already completed and may have left the endpoint HALTED. */
     int ok;
-    if(h->recover_stop)
+    unsigned epstate=h->protocol==0u?frf_r153b_ep_state(h):0u;
+    if(epstate==3u||epstate==4u)ok=1;
+    else if(h->recover_stop)
         ok=command_submit(XHCI_CMD_STOP_ENDPOINT,0u,dest,500u,NULL);
     else
         ok=command_submit(XHCI_CMD_RESET_ENDPOINT,0u,dest,500u,NULL);
@@ -1839,19 +1862,21 @@ static int frf_r92_recover_endpoint(unsigned i)
        events that would otherwise match a freshly posted TD and corrupt
        the HID state after several seconds of hub activity.
        Each bank has TWO disjoint rings with independent VL805 padding. */
-    h->ring_epoch^=1u;
+    uint32_t epoch=h->ring_epoch^1u;
     struct XHCITrb *next_ring=&g_hid_in_trbs[h->ring_bank]
-                              [h->ring_epoch*(XHCI_RING_TRBS*2u)];
-    ring_init(&h->ring,next_ring,XHCI_RING_TRBS);
-    ++frf_r99_ring_swaps;
-    uint64_t new_deq=host_dma(h->ring.trbs);
+                              [epoch*(XHCI_RING_TRBS*2u)];
+    struct XHCIRing next;
+    ring_init(&next,next_ring,XHCI_RING_TRBS);
+    uint64_t new_deq=host_dma(next.trbs);
     if(new_deq==UINT64_MAX ||
        !command_submit(XHCI_CMD_SET_TR_DEQUEUE,new_deq|1ULL,dest,500u,NULL)) {
         frf_r92_recovery_state[i]=0xE2u;
         return 0;
     }
+    h->ring=next;h->ring_epoch=epoch;
+    ++frf_r99_ring_swaps;
     h->pending=0u;
-    h->pending_since_cnt=0u;
+    h->pending_since_cnt=0u;h->wake_checked_cnt=0u;
     h->idle_noted=0u;
     h->recover_pending=0u;
     h->recover_stop=0u;
@@ -1907,6 +1932,23 @@ int frf_xhci_host_native_poll_any(void *dst,uint32_t capacity,
            !h->recover_pending && !h->idle_noted) {
             h->idle_noted=1u;
             ++frf_r129_gamepad_idle_kept;
+        }
+        if(h->protocol==0u&&h->pending&&!h->recover_pending&&
+           h->idle_noted&&(!h->wake_checked_cnt||now-h->wake_checked_cnt>=hz*2u)) {
+            unsigned st=frf_r153b_ep_state(h);
+            unsigned act=frf_pad_wake_action(h->protocol,1,0,st,
+                h->pending_since_cnt,now,hz,h->wake_checked_cnt);
+            h->wake_checked_cnt=now;
+            frf_r153b_pad_last_ep_state=st;
+            if(act==FRF_WAKE_KICK) {
+                /* Re-ring the SAME endpoint, SAME TD, SAME cycle. A normal
+                 * NAKing radio receiver remains paired. No new TD or reset. */
+                host_write32(g_db+(uintptr_t)h->slot*4u,h->dci);
+                ++frf_r153b_pad_kicks;
+            } else if(act==FRF_WAKE_RESET_EP||act==FRF_WAKE_STOP_EP) {
+                ++frf_r153b_pad_ep_faults;
+                frf_r92_schedule_recovery(i,0u,act==FRF_WAKE_STOP_EP);
+            }
         }
         if(h->recover_pending) {
             if((int64_t)(now-h->retry_after_cnt)>=0) {
@@ -1982,6 +2024,8 @@ int frf_xhci_host_native_poll_any(void *dst,uint32_t capacity,
                 h->dci!=event_dci ||
                 (event_ptr&~15ULL)!=(h->pending&~15ULL))continue;
             matched=1u;
+            unsigned was_idle=h->idle_noted;
+            h->wake_checked_cnt=0u;
             h->pending=0u;
             h->pending_since_cnt=0u;
             h->idle_noted=0u;
@@ -2005,6 +2049,10 @@ int frf_xhci_host_native_poll_any(void *dst,uint32_t capacity,
             h->recover_count=0u;
             frf_r92_recovery_state[i]=0u;
             uint32_t bytes=td_len-residual;
+            if(h->protocol==0u&&was_idle&&bytes){
+                ++frf_r153b_pad_wake_reports;
+                kprintf("[R153B-PAD] slot%u report resumed after idle (%u bytes)\n",h->slot,bytes);
+            }
             host_cache_invalidate(h->report,64u);
             uint64_t current_cnt=host_counter();
             uint64_t last_cnt=frf_r88_hid_last_cnt[i];
@@ -2252,6 +2300,33 @@ static int hub_port_status(uint32_t port, uint16_t *status, uint16_t *change)
  * port-status request is a *control* TD; unrelated HID transfer events
  * are deferred by the existing event_wait_transfer_trb() path. */
 #if defined(FRF_PI4_NATIVE_HOTPLUG_PROBE)
+static int frf_r153b_pad_port(unsigned parent,unsigned port)
+{
+    unsigned found=0;
+    for(unsigned i=0;i<g_native_count;i++){
+        const struct NativeHID *h=&g_native_hid[i];
+        if(h->parent_hub_slot!=parent||h->hub_port!=port)continue;
+        if(h->protocol!=0u)return 0;
+        if(h->slot)for(unsigned j=0;j<g_hub_device_count;j++)
+            if(g_hub_devices[j].slot_id==h->slot&&
+               (g_hub_devices[j].mass_storage||g_hub_devices[j].is_hub))return 0;
+        ++found;
+    }
+    return found==1u;
+}
+static void frf_r153b_port_check(unsigned parent,unsigned port,uint16_t st,
+                               uint32_t *disabled)
+{
+    if(!frf_r153b_pad_port(parent,port))return;
+    if(frf_pad_port_suspended(st)){
+        /* USB2 CLEAR_FEATURE(PORT_SUSPEND) resumes this downstream port.
+           No power toggle and no parent hub reset. */
+        if(hub_port_feature(port,2u,0))++frf_r153b_pad_port_resumes;
+    }else if(frf_pad_port_disabled(st)){
+        *disabled|=1u<<port;
+        ++frf_r153b_pad_port_disabled;
+    }
+}
 static void frf_r99_monitor_root_port(void)
 {
     if(!g_root_hub_slot || !g_hub_num_ports)return;
@@ -2272,7 +2347,7 @@ static void frf_r99_monitor_root_port(void)
     int ok=0;
     uint16_t selected_status=0u,selected_change=0u;
     uint32_t attached=0u,enabled=0u,changed=0u,fail=0u;
-    uint32_t good=0u,connection_change=0u;
+    uint32_t good=0u,connection_change=0u,disabled=0u;
     uint32_t limit=g_hub_num_ports<15u?g_hub_num_ports:15u;
     for(uint32_t port=1u;port<=limit;port++) {
         st=ch=0u;
@@ -2280,6 +2355,7 @@ static void frf_r99_monitor_root_port(void)
         good|=1u<<port;
         if(st&USB_HUB_PORT_CONNECTION)attached|=1u<<port;
         if(st&USB_HUB_PORT_ENABLE)enabled|=1u<<port;
+        frf_r153b_port_check(0u,port,st,&disabled);
         if(ch)changed|=1u<<port;
         if(ch&1u) {
             connection_change|=1u<<port;
@@ -2336,6 +2412,9 @@ static void frf_r99_monitor_root_port(void)
             kprintf("[R135-HID] ARM hub change attach=%08x remove=%08x reconnect=%08x\n",
                     arrivals,removals,true_changes);
         }
+#if defined(FRF_PI4_NATIVE_HOTPLUG_REENUM)
+        frf_r135_hid_pending_mask|=disabled;
+#endif
         frf_r134_hub_attached_mask=now_attached;
         frf_r134_hub_enabled_mask=now_enabled;
         g_r134_hub_snapshot_valid=known|good;
@@ -2344,7 +2423,7 @@ static void frf_r99_monitor_root_port(void)
     g_slot_id=saved_slot;
     g_port_speed=saved_speed;
     g_ep0_mps=saved_mps;
-    g_ep0_ring=saved_ring;
+    g_ep0_ring=saved_slot==g_root_hub_slot?g_r99_root_ep0_ring:saved_ring;
     if(ok) {
         ++frf_r99_root_poll_ok;
         uint32_t before=frf_r99_live_link;
@@ -3087,7 +3166,7 @@ static void frf_r136_monitor_external(void)
         if(root_port && g_r134_hub_snapshot_valid&(1u<<root_port) &&
            !(frf_r134_hub_attached_mask&(1u<<root_port)))continue;
         r97_select_hub(hub);
-        uint32_t good=0u,attached=0u,changed=0u;
+        uint32_t good=0u,attached=0u,changed=0u,disabled=0u;
         for(uint32_t port=1u;port<=hub->ports && port<16u;port++) {
             uint16_t st=0u,ch=0u;
             if(!hub_port_status(port,&st,&ch)) {
@@ -3097,6 +3176,7 @@ static void frf_r136_monitor_external(void)
             }
             good|=1u<<port;
             if(st&USB_HUB_PORT_CONNECTION)attached|=1u<<port;
+            frf_r153b_port_check(hub->slot,port,st,&disabled);
             if(ch&1u) {
                 changed|=1u<<port;
                 if(!hub_port_feature(port,USB_HUB_FEAT_C_PORT_CONNECTION,0))
@@ -3129,6 +3209,7 @@ static void frf_r136_monitor_external(void)
             kprintf("[R136-HID] hub%u slot%u changed=%04x attached=%04x removed=%04x\n",
                     k,hub->slot,events,connected,removed);
         }
+        frf_r136_external_pending[k]|=disabled;
         frf_r136_external_attached[k]=updated;
         g_r136_external_known[k]=known|good;
         /* In case the caller had this very hub selected, restore the
@@ -3268,7 +3349,8 @@ static void frf_r135_hotplug_service(void)
     for(uint32_t port=1u;port<=port_count && port<16u;port++) {
         uint32_t bit=1u<<port;
         if(!(pending&bit))continue;
-        if(g_r135_hid_retry[parent][port]>=5u)continue;
+        int pad_only=frf_r153b_pad_port(parent_slot,port);
+        if(!frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only))continue;
         if(g_r135_hid_next_retry[parent][port] && now<g_r135_hid_next_retry[parent][port])continue;
         frf_r135_hid_last_port=port;
         uint32_t index=FRF_NATIVE_HID_MAX,found=0u;
@@ -3344,8 +3426,9 @@ static void frf_r135_hotplug_service(void)
                               old_slot<<24,1000u,NULL)) {
                 frf_r135_hid_last_stage=0xe2u;
                 ++frf_r135_hid_failed;
-                ++g_r135_hid_retry[parent][port];
-                g_r135_hid_next_retry[parent][port]=now+hz;
+                if(g_r135_hid_retry[parent][port]<255u)++g_r135_hid_retry[parent][port];
+                unsigned delay=frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only);
+                g_r135_hid_next_retry[parent][port]=now+hz*(delay?delay:1u);
                 break;
             }
             for(uint32_t i=0u;i<g_native_count;i++)
@@ -3427,7 +3510,9 @@ static void frf_r135_hotplug_service(void)
                    d.interface_class==USB_CLASS_HID &&
                    d.interface_protocol==h->protocol &&
                    iface==h->interface && he && hm &&
-                   r121_boot_hid_count()<2u) {
+                   (h->protocol==0u || r121_boot_hid_count()<2u) &&
+                   (h->protocol!=0u || !h->report_desc_length ||
+                    h->report_desc_length==g_r91_last_report_descriptor_length)) {
                     frf_r135_hid_last_stage=6u;
                     if(configure_interrupt_in(he,hm,hi) &&
                        frf_xhci_host_control(0u,USB_REQ_SET_CONFIGURATION,
@@ -3452,7 +3537,7 @@ static void frf_r135_hotplug_service(void)
                         h->pending=h->pending_length=0u;
                         h->failures=h->recover_count=0u;
                         h->recover_pending=h->recover_stop=0u;
-                        h->retry_after_cnt=h->pending_since_cnt=0u;
+                        h->retry_after_cnt=h->pending_since_cnt=h->wake_checked_cnt=0u;
                         h->idle_noted=0u;
                         h->valid=1u;
                         if(h->protocol==USB_HID_PROTOCOL_MOUSE) {
@@ -3487,9 +3572,11 @@ static void frf_r135_hotplug_service(void)
         }
         if(!configured) {
             ++frf_r135_hid_failed;
-            ++g_r135_hid_retry[parent][port];
+            if(g_r135_hid_retry[parent][port]<255u)++g_r135_hid_retry[parent][port];
+            unsigned delay=frf_pad_reenum_delay(g_r135_hid_retry[parent][port],pad_only);
+            if(delay==30u)++frf_r153b_pad_reenum_retry;
             frf_r135_hid_last_stage=0xe0u | (frf_r135_hid_last_stage&15u);
-            g_r135_hid_next_retry[parent][port]=host_counter()+hz;
+            g_r135_hid_next_retry[parent][port]=host_counter()+hz*(delay?delay:1u);
             kprintf("[R136-HID] parent%u port%u re-enum failed attempt%u stage=%02x\n",
                     parent,port,g_r135_hid_retry[parent][port],frf_r135_hid_last_stage);
         }
@@ -4493,6 +4580,7 @@ static int host_scan_cpu1(void)
         frf_r92_last_cc[i]=frf_r92_recovery_ok[i]=0u;
         frf_r92_silent_timeout[i]=0u;
         g_native_hid[i].idle_noted=0u;
+        g_native_hid[i].wake_checked_cnt=0u;
         g_native_hid[i].valid=0u;
         g_native_hid[i].pending=0u;
         g_native_hid[i].pending_length=0u;
