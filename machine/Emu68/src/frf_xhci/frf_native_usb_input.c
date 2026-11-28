@@ -18,6 +18,7 @@ volatile uint32_t frf_native_usb_pad_reports;
  * CPU1's keyboard parser sets the flag, CPU1 USB worker executes
  * aga_reboot(0) outside the HID report callback. */
 volatile uint32_t frf_native_usb_arm_reset_pending;
+volatile uint32_t frf_native_usb_pad_resync_pending;
 volatile uint32_t frf_native_usb_arm_reset_count;
 static uint8_t arm_reset_chord_latched;
 static uint8_t last_mod,last_keys[6];
@@ -122,6 +123,10 @@ void frf_native_usb_keyboard_report(const uint8_t report[8])
         if (__atomic_load_n(&osd_allowed,__ATOMIC_ACQUIRE)) osd_push(FRF_OSD_TOGGLE);
     }
     if (!key_in(keys,0x45u)) osd_chord_latched=0;
+    /* Ctrl+Alt+F10 is host-only if pressed as a new chord. Plain F10
+       and modifier changes on an already delivered F10 remain guest keys. */
+    int pad_chord=(mod&0x11u)&&(mod&0x44u)&&key_in(keys,0x43u)&&!key_in(last_keys,0x43u);
+    if(pad_chord)__atomic_store_n(&frf_native_usb_pad_resync_pending,1u,__ATOMIC_RELEASE);
     int capture=__atomic_load_n(&osd_active,__ATOMIC_ACQUIRE);
     const uint8_t mods[8]={0x63,0x60,0x64,0x66,0x63,0x61,0x65,0x67};
     uint8_t changed=mod^last_mod;
@@ -136,6 +141,7 @@ void frf_native_usb_keyboard_report(const uint8_t report[8])
     for(unsigned i=0;i<6u;i++) {
         uint8_t k=keys[i];
         if(k<4u || key_in(last_keys,k) || k==0x53u || k==0x47u) continue;
+        if(k==0x43u&&pad_chord){osd_swallowed[k]=1;continue;}
         if(capture) {
             unsigned e=0;
             switch(k) {

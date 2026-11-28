@@ -37,6 +37,7 @@
 #include "frf_xhci_host.h"
 #include "frf_r129_wireless_policy.h"
 #include "frf_r153b_pad_wake.h"
+#include "frf_r153c_pad_resync.h"
 #include "frf_native_usb_input.h"
 #include "frf_usb_boot.h"
 
@@ -1764,8 +1765,13 @@ int frf_xhci_host_native_interrupt_in_once(uint32_t index,
     host_cache_clean(t,sizeof(*t));
     host_write32(g_db+(uintptr_t)h->slot*4u,h->dci);
     uint32_t received=length;
-    if(!event_wait_transfer_trb(td_dma,0u,300u,length,&received))
+    if(!event_wait_transfer_trb(td_dma,0u,300u,length,&received)){
+        if(frf_r84_hub_td_reason==4u){
+            h->pending=td_dma;h->pending_length=length;
+            h->pending_since_cnt=host_counter();h->idle_noted=0;
+        }
         return 0;
+    }
     host_cache_invalidate(h->report,64u);
     if(received>64u)return 0;
     for(uint32_t i=0;i<received;i++)bytes[i]=h->report[i];
@@ -3321,6 +3327,36 @@ static int frf_r135_restore_composite(uint32_t port,uint32_t cfg,
     return 1;
 }
 
+void frf_xhci_host_pad_resync(void)
+{
+    if(host_cpu()!=1u)return;
+    unsigned queued=0;
+    for(unsigned i=0;i<g_native_count;i++){
+        struct NativeHID *h=&g_native_hid[i];
+        unsigned port=h->hub_port,parent=0,bit;
+        if(!port||port>=16||!frf_r153b_pad_port(h->parent_hub_slot,port))continue;
+        bit=1u<<port;
+        volatile uint32_t *pending=&frf_r135_hid_pending_mask;
+        uint32_t attached=frf_r134_hub_attached_mask;
+#if defined(FRF_PI4_NATIVE_HOTPLUG_EXTERNAL)
+        if(h->parent_hub_slot){
+            for(unsigned j=0;j<g_r97_hub_used;j++)
+                if(g_r97_external[j].live&&g_r97_external[j].slot==h->parent_hub_slot){parent=j+1;break;}
+            if(!parent)continue;
+            pending=&frf_r136_external_pending[parent-1];
+            attached=frf_r136_external_attached[parent-1];
+        }
+#else
+        if(h->parent_hub_slot)continue;
+#endif
+        if(!frf_pad_manual_eligible(h->protocol,1,0,attached&bit))continue;
+        *pending|=bit;
+        g_r135_hid_retry[parent][port]=0;
+        g_r135_hid_next_retry[parent][port]=0;
+        ++queued;
+    }
+    kprintf("[R153C-PAD] manual resync queued %u receiver(s)\n",queued);
+}
 static void frf_r135_hotplug_service(void)
 {
     if(!g_root_hub_slot || !g_hub_num_ports)return;
@@ -3506,13 +3542,11 @@ static void frf_r135_hotplug_service(void)
                         configured=1u;
                 } else if(parsed && found==1u &&
                    !d.mass_storage && !d.is_hub &&
-                   d.vid==h->vid && d.pid==h->pid &&
+                   frf_pad_same_receiver(h->vid,h->pid,d.vid,d.pid,h->protocol) &&
                    d.interface_class==USB_CLASS_HID &&
                    d.interface_protocol==h->protocol &&
                    iface==h->interface && he && hm &&
-                   (h->protocol==0u || r121_boot_hid_count()<2u) &&
-                   (h->protocol!=0u || !h->report_desc_length ||
-                    h->report_desc_length==g_r91_last_report_descriptor_length)) {
+                   (h->protocol==0u || r121_boot_hid_count()<2u)) {
                     frf_r135_hid_last_stage=6u;
                     if(configure_interrupt_in(he,hm,hi) &&
                        frf_xhci_host_control(0u,USB_REQ_SET_CONFIGURATION,
@@ -3525,6 +3559,7 @@ static void frf_r135_hotplug_service(void)
                         /* Stable index lets frf_xhci_hid.c keep its
                          * descriptor-based report ID / pad decoder. */
                         h->slot=g_slot_id;
+                        h->vid=d.vid;h->pid=d.pid;
                         h->dci=g_hid_in_dci;
                         h->ep=he;h->mps=hm;
                         h->report_desc_length=g_r91_last_report_descriptor_length;
@@ -3546,6 +3581,11 @@ static void frf_r135_hotplug_service(void)
                         }
                         frf_r92_recovery_state[index]=0u;
                         frf_r88_hid_last_cnt[index]=0u;
+                        if(h->protocol==0u){
+                            extern int frf_r153c_pad_init(unsigned,unsigned,int);
+                            int ready=frf_r153c_pad_init(index,h->interface,1);
+                            kprintf("[R153C-PAD] reinit VID:PID=%04x:%04x ready=%u\n",h->vid,h->pid,ready);
+                        }
                         configured=1u;
                     }
                 } else {
@@ -3611,6 +3651,8 @@ static void frf_r135_hotplug_service(void)
     }
     }
 }
+#else
+void frf_xhci_host_pad_resync(void){}
 #endif /* FRF_PI4_NATIVE_HOTPLUG_REENUM */
 
 /* Every USB2.0 socket on Pi4B is behind the VL805 internal 4-port hub.

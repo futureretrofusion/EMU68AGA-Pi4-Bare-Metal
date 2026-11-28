@@ -99,6 +99,7 @@ int frf_xhci_host_hid_poll(void *data, uint32_t length, uint32_t *actual);
 /* R80 ARM CPU1 native multi-HID service: up to four concurrently polled
  * interrupt-IN endpoints behind Pi4 VL805 internal USB2 hub. */
 uint32_t frf_xhci_host_native_count(void);
+void frf_xhci_host_pad_resync(void);
 int frf_xhci_host_native_info(uint32_t index,uint32_t *proto,uint32_t *iface);
 int frf_xhci_host_native_identity(uint32_t index,uint32_t *vid,
                                   uint32_t *pid,uint32_t *report_desc_length);

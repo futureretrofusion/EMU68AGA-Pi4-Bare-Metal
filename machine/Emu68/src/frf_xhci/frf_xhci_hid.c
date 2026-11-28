@@ -158,6 +158,60 @@ extern void frf_pi4_um_service(void);
 extern uint32_t frf_pi4_um_capacity(void);
 extern void frf_pi4_um_retry(uint64_t now,uint64_t hz);
 #endif
+static uint8_t pad_ready[8];
+int frf_r153c_pad_init(unsigned i,unsigned iface,int reconnect)
+{
+    if(i>=8u)return 0;
+    pad_ready[i]=0u;
+    frf_r92_pad_hid_index=i;
+    ++frf_r91_pad_candidate;
+    uint32_t vid=0u,pid=0u,report_len=0u,got_desc=0u;
+    (void)frf_xhci_host_native_identity(i,&vid,&pid,&report_len);
+    frf_native_usb_pad_set_identity_for(i,vid,pid);
+    frf_r91_last_pad_vidpid=((vid&0xffffu)<<16)|(pid&0xffffu);
+    frf_r91_pad_desc_expected=report_len;
+    /* Pi3 USPi reads precisely wReportDescriptorLength from the
+     * selected interface's HID descriptor, NOT a fixed 512B. */
+    uint32_t wanted=report_len;
+    if(wanted==0u)wanted=sizeof(frf_native_pad_descriptor);
+    int desc_ok=0;
+    if(wanted<=sizeof(frf_native_pad_descriptor)) {
+        desc_ok=frf_xhci_host_native_control(i,0x81u,6u,0x2200u,
+                             (uint16_t)iface,frf_native_pad_descriptor,
+                             (uint16_t)wanted,1,&got_desc);
+    }
+    frf_r91_pad_desc_received=got_desc;
+    frf_r91_pad_status=(desc_ok?0x10u:0xe1u);
+    if(desc_ok && got_desc>=8u &&
+       (!report_len || got_desc==report_len) &&
+       frf_native_usb_pad_set_descriptor_for(i,
+                             frf_native_pad_descriptor,got_desc)) {
+        pad_ready[i]=1u;
+        ++frf_r91_pad_ready;
+        frf_r91_pad_status=0x05u;
+        if(reconnect&&vid==0x057eu&&pid==0x2009u)frf_r96_switch_command_init(i);
+    } else if(vid==0x057eu && pid==0x2009u &&
+              frf_native_usb_pad_enable_switchpro_for(i)) {
+        pad_ready[i]=1u;
+        ++frf_r91_pad_ready;
+        frf_r91_pad_status=0x96u;
+        frf_r96_switch_command_init(i);
+    } else if(vid==0x2563u && pid==0x0576u &&
+              frf_native_usb_pad_enable_shanwan_for(i)) {
+        /* Exact device-specific Pi3 layout: ID1=10B, ID5 mouse.
+           Pi3 uses the fixed decoded layout instead of a generic
+           parser. Keep the alternative only for that VID:PID. */
+        pad_ready[i]=1u;
+        ++frf_r91_pad_ready;
+        frf_r91_pad_status=0x56u;
+    } else if(desc_ok) {
+        frf_r91_pad_status=0xe2u;
+    }
+    kprintf("[R91-PAD] slot%u VID:PID=%04x:%04x if%u reportDescriptor=%u received=%u ready=%u status=%02x\n",
+           i,vid,pid,iface,report_len,got_desc,
+           pad_ready[i]?1u:0u,frf_r91_pad_status);
+    return pad_ready[i];
+}
 void frf_pi4_xhci_hid_main(void)
 {
     while (!__atomic_load_n(&frf_usb_host_start_allowed, __ATOMIC_ACQUIRE))
@@ -182,7 +236,7 @@ void frf_pi4_xhci_hid_main(void)
     int scanned=frf_xhci_host_hid_scan_cpu1();
     uint32_t count=scanned?frf_xhci_host_native_count():0u;
     unsigned keyboard=0u, mouse=0u, gamepad=0u;
-    uint8_t pad_ready[8]={0};
+    for(unsigned i=0;i<8u;i++)pad_ready[i]=0;
     for(unsigned j=0;j<8u;j++) {
         frf_pi4_hid_report_id[j]=0u;
         frf_pi4_hid_has_id[j]=0u;
@@ -251,55 +305,7 @@ void frf_pi4_xhci_hid_main(void)
                     i,vid,pid,proto,received,frf_pi4_hid_report_id[i]);
         }
         else if(proto==0u) {
-            frf_r92_pad_hid_index=i;
-            ++frf_r91_pad_candidate;
-            uint32_t vid=0u,pid=0u,report_len=0u,got_desc=0u;
-            (void)frf_xhci_host_native_identity(i,&vid,&pid,&report_len);
-            frf_native_usb_pad_set_identity_for(i,vid,pid);
-            frf_r91_last_pad_vidpid=((vid&0xffffu)<<16)|(pid&0xffffu);
-            frf_r91_pad_desc_expected=report_len;
-            /* Pi3 USPi reads precisely wReportDescriptorLength from the
-             * selected interface's HID descriptor, NOT a fixed 512B. */
-            uint32_t wanted=report_len;
-            if(wanted==0u)wanted=sizeof(frf_native_pad_descriptor);
-            int desc_ok=0;
-            if(wanted<=sizeof(frf_native_pad_descriptor)) {
-                desc_ok=frf_xhci_host_native_control(i,0x81u,6u,0x2200u,
-                                     (uint16_t)iface,frf_native_pad_descriptor,
-                                     (uint16_t)wanted,1,&got_desc);
-            }
-            frf_r91_pad_desc_received=got_desc;
-            frf_r91_pad_status=(desc_ok?0x10u:0xe1u);
-            if(desc_ok && got_desc>=8u &&
-               (!report_len || got_desc==report_len) &&
-               frf_native_usb_pad_set_descriptor_for(i,
-                                     frf_native_pad_descriptor,got_desc)) {
-                pad_ready[i]=1u;
-                ++gamepad;
-                ++frf_r91_pad_ready;
-                frf_r91_pad_status=0x05u;
-            } else if(vid==0x057eu && pid==0x2009u &&
-                      frf_native_usb_pad_enable_switchpro_for(i)) {
-                pad_ready[i]=1u;
-                ++gamepad;
-                ++frf_r91_pad_ready;
-                frf_r91_pad_status=0x96u;
-                frf_r96_switch_command_init(i);
-            } else if(vid==0x2563u && pid==0x0576u &&
-                      frf_native_usb_pad_enable_shanwan_for(i)) {
-                /* Exact device-specific Pi3 layout: ID1=10B, ID5 mouse.
-                   Pi3 uses the fixed decoded layout instead of a generic
-                   parser. Keep the alternative only for that VID:PID. */
-                pad_ready[i]=1u;
-                ++gamepad;
-                ++frf_r91_pad_ready;
-                frf_r91_pad_status=0x56u;
-            } else if(desc_ok) {
-                frf_r91_pad_status=0xe2u;
-            }
-            kprintf("[R91-PAD] slot%u VID:PID=%04x:%04x if%u reportDescriptor=%u received=%u ready=%u status=%02x\n",
-                   i,vid,pid,iface,report_len,got_desc,
-                   pad_ready[i]?1u:0u,frf_r91_pad_status);
+            if(frf_r153c_pad_init(i,iface,0))++gamepad;
         }
     }
 #if defined(FRF_PI4_USB_MASS_RO)
@@ -362,6 +368,8 @@ void frf_pi4_xhci_hid_main(void)
             aga_reboot(0);
             __builtin_unreachable();
         }
+        if(__atomic_exchange_n(&frf_native_usb_pad_resync_pending,0u,__ATOMIC_ACQ_REL))
+            frf_xhci_host_pad_resync();
         uint32_t got=0u,device=0u,proto=255u;
         __atomic_add_fetch(&frf_r58_hid_poll_attempts,1u,__ATOMIC_RELAXED);
         int completed=frf_xhci_host_native_poll_any(report,sizeof(report),

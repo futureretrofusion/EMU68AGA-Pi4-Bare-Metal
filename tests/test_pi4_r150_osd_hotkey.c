@@ -31,5 +31,12 @@ int main(void){
  assert(!frf_native_usb_osd_pop());
  report(3,0x44);assert(frf_native_usb_arm_reset_pending==1);assert(frf_native_usb_arm_reset_count==1);
  report(3,0x44);assert(frf_native_usb_arm_reset_count==1);report(0,0);
+ report(0,0);report(5,0);unsigned before=n;
+ report(5,0x43);assert(frf_native_usb_pad_resync_pending==1);assert(n==before);
+ frf_native_usb_pad_resync_pending=0;
+ report(5,0x43);assert(!frf_native_usb_pad_resync_pending);
+ report(5,0);assert(n==before);
+ report(0,0);before=n;report(0,0x43);report(0,0);
+ assert(n==before+2&&log_keys[before]==0x59&&log_keys[before+1]==0xd9);
  puts("PASS R150: Ctrl+Alt+F12 left/right, modifier order, edge latch, all navigation, balanced guest keys, RTG gating and reset chord");
 }
