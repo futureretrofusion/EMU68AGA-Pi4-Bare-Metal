@@ -17,13 +17,13 @@
 #include "state_lifecycle.h"
 
 /* po ovome agaboot WHDWRAP razlikuje svoj stand-in od WHDLoada */
-static const char version[] __attribute__((used)) = "$VER: FRFWHDLoad 1.154 (28.11.2026) AGA-PISTORM stand-in for WHDLoad";
+static const char version[] __attribute__((used)) = "$VER: FRFWHDLoad 1.154.1 (28.11.2026) AGA-PISTORM stand-in for WHDLoad";
 
 extern struct WBStartup *_WBenchMsg;
 struct Library *IconBase;
 
 #ifndef FRF_REAL
-#define FRF_REAL "C:WHDLoad"
+#define FRF_REAL "C:WHDLoad.ori"
 #endif
 #define REAL FRF_REAL
 #define STACK    16384                        /* najmanje: WHDLoad sam savjetuje 10 KB i više */
@@ -72,10 +72,10 @@ static BPTR slave_dir(const char *a)
 static int from_shell(void)
 {
     step("shell");
-    if (real_is_us()) { PutStr("WHDLoad: " REAL " is this stand-in - run the AGA-STORM installer again\n"); return 20; }
+    if (real_is_us()) { PutStr("WHDLoad: " REAL " is this stand-in - original WHDLoad required\n"); return 20; }
     BPTR seg = LoadSeg((STRPTR)REAL);
     if (!seg) {
-        PutStr("WHDLoad: " REAL " is missing - run the AGA-STORM installer again\n");
+        PutStr("WHDLoad: " REAL " is missing - restore the original WHDLoad executable\n");
         return 20;
     }
     STRPTR args = GetArgStr();
