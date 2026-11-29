@@ -47,10 +47,10 @@ fail:out->n=0;return 0;
 static inline int frf_snap_scan_gap(uint32_t pos,uint32_t len,
     frf_snap_read_fn rd,void *u,struct frf_snap_range *game,size_t *ng)
 {
-    if(len<8||len>=FRF_SNAP_FAST_MAX)return 1;
+    if(len<8)return 1;
     uint64_t end=(uint64_t)pos+len;
     uint64_t p=(((uint64_t)pos+8+4095)&~4095ull)-8;
-    while(p+8<=end){
+    while(p+8<=end&&p>=pos){
         uint32_t a,b;
         if(!rd((uint32_t)p,&a,u)||!rd((uint32_t)p+4,&b,u))return 0;
         if(a==p&&b>8&&b<FRF_SNAP_FAST_MAX&&p+b<=end&&!((p+b)&4095)){

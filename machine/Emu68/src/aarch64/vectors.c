@@ -86,7 +86,7 @@ static int frf_agaboot_diag_read(uint64_t far,int size,uint64_t *value)
     case 147:case 148:*value=n?0:4;break;
     case 0x1803:*value=n?(1123001u>>16):(1123001u&65535u);break;
     case 0x1804:*value=1;break; /* virtual chipset owns machine since boot */
-    case 0x1807:*value=0x80;break; /* original state capability bit */
+    case 0x1807:{extern unsigned frf_snap_pool_count;*value=frf_snap_pool_count?0:0x80;break;} /* private pool needs no guest registration */
     default:return 0;
     }
     return 1;

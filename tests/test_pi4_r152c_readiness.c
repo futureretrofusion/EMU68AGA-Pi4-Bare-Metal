@@ -3,13 +3,15 @@
 #include <string.h>
 #include "../machine/arm/frf_snap_status.h"
 int main(void){
- assert(!strcmp(frf_snap_readiness(0,1,0),"WHD HOOK NEEDED"));
+ assert(!strcmp(frf_snap_readiness(0,1,0),"WAIT DESKTOP"));
  assert(!strcmp(frf_snap_readiness(0,1,6),"REGISTERING"));
  assert(!strcmp(frf_snap_readiness(0,1,-8),"RAM MAP FAIL"));
  assert(!strcmp(frf_snap_readiness(0,1,-9),"MEM LIST FAIL"));
  assert(!strcmp(frf_snap_readiness(1,2,1),"UNAVAILABLE"));
  assert(!frf_snap_readiness(1,1,1));
- for(int st=-13;st<=6;st++)for(unsigned slots=0;slots<=4;slots++){
+ assert(!strcmp(frf_snap_readiness(0,1,FRF_SNAP_REG_NO_POOL),"NO HOST RAM"));
+ assert(!strcmp(frf_snap_readiness(0,1,FRF_SNAP_REG_AUTO_WAIT),"WAIT DESKTOP"));
+ for(int st=-14;st<=6;st++)for(unsigned slots=0;slots<=4;slots++){
     unsigned w=frf_snap_status_word(st,slots);
     assert((w&0xff00)==0xa500&&((w>>4)&7)==slots);
     assert(((w&0x80)?-(int)(w&15):(int)(w&15))==st);

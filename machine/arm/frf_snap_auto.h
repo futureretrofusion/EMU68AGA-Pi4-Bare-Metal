@@ -8,6 +8,11 @@
 #define FRF_AUTO_KEEP (256u<<20)
 #define FRF_AUTO_MARGIN (48u<<20)
 #define FRF_AUTO_HISTORY 8u
+/* Sample at an OS execution boundary, never assume HVS ownership means
+ * Workbench. Kickstart ROM is an additional path for native Workbench. */
+static inline int frf_auto_sample_allowed(int desktop,uint32_t pc){
+ return desktop||(pc>=0x00f80000u&&pc<0x01000000u);
+}
 /* NDK m68k-amigaos offsetof verified: ExecBase.ChkBase=38,
  * MemList=322, IDNestCnt=294, TDNestCnt=295; MemHeader attr=14,
  * Node type=8. Read all multi-byte values in guest big-endian order. */

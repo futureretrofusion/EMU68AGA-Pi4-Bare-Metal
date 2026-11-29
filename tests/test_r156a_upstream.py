@@ -15,6 +15,7 @@ pre=r'''
 #include "machine/arm/frf_snap_slot.h"
 #include "machine/arm/frf_snap_pack.h"
 #include "machine/arm/frf_snap_vcia.h"
+unsigned frf_snap_pool_count;
 typedef unsigned char UBYTE;
 typedef uint32_t ULONG;
 typedef int32_t LONG;
@@ -47,6 +48,8 @@ int main(void){
   assert(x==expected[i]);assert(!frf_agaboot_diag_read(0xdff1ea,2,&x));
  }
  assert(!frf_agaboot_diag_select(0xdff1e8,2,0x1234));
+ frf_snap_pool_count=4;assert(frf_agaboot_diag_select(0xdff1e8,2,0x1807));
+ assert(frf_agaboot_diag_read(0xdff1ea,2,&x)&&x==0);
  struct frf_vcia_snapshot c={0};c.freq=54000000;c.wait_ack=1;c.qcount=4;
  c.queue[0]=0x63;c.queue[1]=0xe3;
  assert(frf_vcia_snapshot_valid(&c,c.freq));

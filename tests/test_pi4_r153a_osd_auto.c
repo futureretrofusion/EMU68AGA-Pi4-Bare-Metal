@@ -23,6 +23,8 @@ static void wr(uint32_t a,uint32_t v){uint8_t *p=ptr(a);assert(p);for(int i=0;i<
 static void chunk(uint32_t a,uint32_t next,uint32_t bytes){wr(a,next);wr(a+4,bytes);}
 int main(void){
  assert(!frf_auto_pool_count(256ull<<20));
+ assert(frf_auto_sample_allowed(0,0xf80000)&&frf_auto_sample_allowed(1,0x1000000));
+ assert(!frf_auto_sample_allowed(0,0x1000000)&&!frf_auto_sample_allowed(0,0xf7fffeu));
  assert(frf_auto_pool_count(344ull<<20)==1);
  assert(frf_auto_pool_count(384ull<<20)==2);
  assert(frf_auto_pool_count(1024ull<<20)==4);
