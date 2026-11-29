@@ -266,12 +266,19 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
         if(${TARGET} STREQUAL "raspi64")
             add_compile_definitions(PISTORM_ANY_MODEL)
             if(${VARIANT} STREQUAL "pistorm")
+                if(FRF_VIRTUAL_AGA)
+                    message(FATAL_ERROR "Standalone virtual AGA requires the classic compatibility ABI, not the physical PiStorm32 backend")
+                endif()
                 add_compile_definitions(PISTORM)
                 list(APPEND BASE_FILES
                     src/pistorm/ps_protocol.c
                 )
             else()
                 add_compile_definitions(PISTORM_CLASSIC)
+                if(FRF_VIRTUAL_AGA)
+                    # No physical backend or CPLD programming objects linked.
+                    list(APPEND BASE_FILES src/pistorm/frf_no_bus.c)
+                else()
                 list(APPEND BASE_FILES
                     src/pistorm/ps_classic_protocol.c
                     src/pistorm/cpld.c
@@ -282,6 +289,7 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
                     src/pistorm/libxsvf/scan.c
                     src/pistorm/libxsvf/play.c
                 )
+                endif()
             endif()
             include_directories(src/pistorm)
             list(APPEND BASE_FILES
@@ -475,7 +483,12 @@ endif()
 # AGA-PISTORM: virtual AGA chipset core + glue
 if(AGA_PISTORM)
     file(GLOB AGA_CORE_SRC ${AGA_PISTORM}/core/src/*.c)
-    target_sources(Emu68.elf PRIVATE ${AGA_CORE_SRC} ${AGA_PISTORM}/arm/aga_glue.c ${AGA_PISTORM}/arm/aga_hvs.c ${AGA_PISTORM}/arm/aga_audio.c ${AGA_PISTORM}/arm/aga_diag.c ${AGA_PISTORM}/arm/aga_rgbout.c ${AGA_PISTORM}/arm/aga_hdmi.c)
+    target_sources(Emu68.elf PRIVATE ${AGA_CORE_SRC} ${AGA_PISTORM}/arm/aga_glue.c ${AGA_PISTORM}/arm/aga_hvs.c ${AGA_PISTORM}/arm/aga_audio.c ${AGA_PISTORM}/arm/aga_diag.c ${AGA_PISTORM}/arm/aga_hdmi.c)
+    if(FRF_VIRTUAL_AGA)
+        target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/aga_rgbout_virtual.c)
+    else()
+        target_sources(Emu68.elf PRIVATE ${AGA_PISTORM}/arm/aga_rgbout.c)
+    endif()
     target_include_directories(Emu68.elf PRIVATE ${AGA_PISTORM}/core/include ${AGA_PISTORM}/arm)
     target_compile_definitions(Emu68.elf PRIVATE AGA_PISTORM=1)
     if(FRF_VIRTUAL_AGA)

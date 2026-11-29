@@ -1944,6 +1944,7 @@ void boot(void *dtree)
 
 #else
 
+#ifndef FRF_VIRTUAL_AGA
     if (rom_copy != 0)
     {
         kprintf("[BOOT] %dk ROM copy requested\n", rom_copy);
@@ -1990,7 +1991,9 @@ void boot(void *dtree)
             mmu_map(0xf80000, 0xe00000, 524288, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
         }
     }
-    else if (initramfs_loc != NULL && initramfs_size != 0)
+    else
+#endif
+    if (initramfs_loc != NULL && initramfs_size != 0)
     {
         extern uint32_t rom_mapped;
         uintptr_t frf_rom_size = initramfs_size;
@@ -2139,6 +2142,7 @@ void boot(void *dtree)
         amiga_checksum((void*)0xffffff9000f80000, 524288, 524288-24, 1);
     }
 
+#ifndef FRF_VIRTUAL_AGA
     of_node_t *n = dt_find_node("/emu68/diag/buptest");
     if (n != NULL)
     {
@@ -2166,6 +2170,7 @@ void boot(void *dtree)
 
     }
 
+#endif
     /* If fast_page_zero is enabled, map first 4K to ROM directly (Overlay active) */
     if (dt_find_property(dt_find_node("/emu68/defaults"), "fast-page-zero"))
     {

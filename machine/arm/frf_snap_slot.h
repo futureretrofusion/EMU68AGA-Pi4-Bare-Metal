@@ -1,14 +1,16 @@
-/* Same-session FRF save image, no on-disk ABI compatibility yet. */
+/* Native FRF snapshot ABI; not binary-compatible with PiStorm AST1. */
 #ifndef FRF_SNAP_SLOT_H
 #define FRF_SNAP_SLOT_H
 #include "frf_snap_ranges.h"
+#include <string.h>
+#include "frf_snap_lay3.h"
 #define FRF_SLOT_MAGIC 0x46535331u /* FSS1 */
-#define FRF_SLOT_VERSION 0x00015202u
+#define FRF_SLOT_VERSION 0x00015502u
 #define FRF_SLOT_BYTES (40u<<20)
 #define FRF_SLOT_HDR_BYTES 4096u
 struct frf_slot_header {
  uint32_t magic,version,session,bytes,checksum,pc,slave,expmem;
- uint32_t ctx_bytes,cia_bytes,aga_bytes,chip_bytes,fast_bytes,nranges,header_checksum,slave_hash;
+ uint32_t ctx_bytes,cia_bytes,aga_bytes,chip_bytes,fast_bytes,nranges,header_checksum,slave_hash,layout_checksum,game_mask_lo,game_mask_hi;
  struct frf_snap_range ranges[FRF_SNAP_RANGE_MAX];
 };
 static inline uint32_t frf_slot_hash(const uint8_t *p,size_t n){
@@ -35,6 +37,55 @@ static inline int frf_slot_layout(struct frf_slot_header *h,size_t cap){
 static inline uint32_t frf_slot_header_hash(const struct frf_slot_header *h){
     struct frf_slot_header c=*h;c.magic=0;c.header_checksum=0;
     return frf_slot_hash((const uint8_t*)&c,sizeof c);
+}
+static inline uint64_t frf_slot_game_mask(const struct frf_slot_header *h){
+ return ((uint64_t)h->game_mask_hi<<32)|h->game_mask_lo;
+}
+static inline int frf_slot_disk_header_valid(const uint8_t *src,size_t cap){
+ if(cap<FRF_SLOT_HDR_BYTES)return 0;
+ const struct frf_slot_header *h=(const struct frf_slot_header *)src;
+ struct frf_slot_header c=*h;
+ const struct frf_lay3 *l=(const struct frf_lay3 *)(src+FRF_LAY_OFF);
+ if(h->magic!=FRF_SLOT_MAGIC||h->version!=FRF_SLOT_VERSION||
+    h->header_checksum!=frf_slot_header_hash(h)||!frf_slot_layout(&c,FRF_SLOT_BYTES)||
+    c.bytes!=h->bytes||c.fast_bytes!=h->fast_bytes||
+    !frf_lay_valid(l)||h->layout_checksum!=frf_slot_hash((const uint8_t*)l,sizeof *l))return 0;
+ uint64_t m=frf_slot_game_mask(h);
+ if(!m||(h->nranges<64&&(m>>h->nranges)))return 0;
+ for(unsigned i=0;i<h->nranges;i++)
+    if(h->ranges[i].addr<l->a0||frf_snap_end(h->ranges[i])>l->aend)return 0;
+ return 1;
+}
+static inline int frf_slot_disk_valid(const uint8_t *src,size_t cap){
+ if(!frf_slot_disk_header_valid(src,cap))return 0;
+ const struct frf_slot_header *h=(const struct frf_slot_header *)src;
+ return h->bytes<=cap&&h->checksum==frf_slot_hash(src+FRF_SLOT_HDR_BYTES,h->bytes-FRF_SLOT_HDR_BYTES);
+}
+/* AGA-STORM 1.123-1: the slave, ExpMem and KickEmu blocks are game-owned;
+ * other WHDLoad allocations may contain the previous OS's pointers.
+ * Validate block allocation metadata on both sides, and leave the live
+ * allocator header untouched even in game-owned blocks on disk restore. */
+static inline uint32_t frf_disk_be32(const uint8_t *p){
+ return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+}
+static inline int frf_disk_block_kind(struct frf_snap_range r,uint32_t slave,uint32_t exp,const uint8_t *p){
+ if(r.bytes<12||frf_disk_be32(p)!=r.addr||frf_disk_be32(p+4)!=r.bytes)return -1;
+ return ((uint64_t)slave>=r.addr+8ull&&(uint64_t)slave+64<=frf_snap_end(r))||
+        (exp&&(uint64_t)exp>=r.addr+8ull&&(uint64_t)exp<frf_snap_end(r))||
+        (r.bytes>=16&&frf_disk_be32(p+8)==0x11144ef9u);
+}
+static inline int frf_disk_address_owned(const struct frf_snap_range *r,size_t n,uint64_t mask,uint32_t chip,uint32_t addr,uint32_t bytes){
+ if(!bytes)return 0;
+ if((uint64_t)addr+bytes<=chip)return 1;
+ for(size_t i=0;i<n;i++)
+    if((mask&(UINT64_C(1)<<i))&&(uint64_t)addr>=r[i].addr+8ull&&
+       (uint64_t)addr+bytes<=frf_snap_end(r[i]))return 1;
+ return 0;
+}
+/* Call only after complete preflight; no checks or fallible operation
+ * after the commit point. Leave allocator metadata and non-game bytes live. */
+static inline void frf_disk_copy_block(uint8_t *dst,const uint8_t *src,size_t bytes,int owned){
+ if(owned&&bytes>8)memcpy(dst+8,src+8,bytes-8);
 }
 static inline int frf_slot_validate(const struct frf_slot_header *h,size_t cap,
    uint32_t session,uint32_t slave,uint32_t exp,const struct frf_snap_range *game,size_t ng,

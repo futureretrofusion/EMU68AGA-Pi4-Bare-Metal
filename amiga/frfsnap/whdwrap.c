@@ -17,7 +17,7 @@
 #include "state_lifecycle.h"
 
 /* po ovome agaboot WHDWRAP razlikuje svoj stand-in od WHDLoada */
-static const char version[] __attribute__((used)) = "$VER: FRFWHDLoad 1.154.1 (28.11.2026) AGA-PISTORM stand-in for WHDLoad";
+static const char version[] __attribute__((used)) = "$VER: FRFWHDLoad 1.155.2 (29.11.2026) AGA-PISTORM stand-in for WHDLoad";
 
 extern struct WBStartup *_WBenchMsg;
 struct Library *IconBase;

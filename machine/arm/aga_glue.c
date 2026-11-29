@@ -1712,6 +1712,10 @@ void aga_bustest_set_buffer(uint32_t addr)
 
 void aga_bustest_run(int mode)
 {
+#ifdef FRF_VIRTUAL_AGA
+    (void)mode;
+    return;
+#else
     const uint32_t len = 65536;
     if (aga_sandbox_active || !bustest_buf || bustest_buf + len > chip_size) return;
     uint64_t f = cntfrq(), worst = 0, t0 = cntvct(), tp = t0;
@@ -1751,6 +1755,7 @@ void aga_bustest_run(int mode)
     aga_diag_set(AGA_D_BUSTEST_BYTES, len);
     aga_diag_set(AGA_D_BUSTEST_US, (uint32_t)(((t1 - t0) * 1000000u) / f));
     aga_diag_set(AGA_D_BUSTEST_WORST_NS, (uint32_t)((worst * 1000000000u) / f));
+#endif
 }
 
 /* Redirect test WITHOUT the sandbox: control word $5C0N.
@@ -2217,7 +2222,7 @@ static int frf_snap_last_status;
 /* Protocol registration is CPU0-owned; core3 sees only atomics. */
 static uint32_t snap_latch,snap_slot_base,snap_slot_candidate,snap_headers[FRF_SNAP_HDR_MAX];
 static unsigned snap_nheaders,snap_candidate_n,snap_session;
-static unsigned snap_slots,snap_used;
+static unsigned snap_slots,snap_used,snap_imported,snap_import_allowed;
 extern uintptr_t frf_snap_pool_phys;
 extern unsigned frf_snap_pool_count;
 static unsigned snap_auto_desktop,snap_auto_frames,snap_auto_due;
@@ -2234,6 +2239,7 @@ static uint64_t snap_retry_at,snap_retry_until;
 static unsigned snap_retry_op;
 static unsigned snap_drop_present;
 static size_t snap_game_count;
+static uint64_t snap_restore_mask=UINT64_MAX;
 static uint32_t snap_game_chip_bytes;
 static int snap_status;
 static unsigned snap_detail;
@@ -2355,7 +2361,7 @@ void frf_snap_reset_session(void)
     __atomic_store_n(&snap_status,0,__ATOMIC_RELEASE);
     snap_why(0);
     __atomic_store_n(&frf_snap_requested,0,__ATOMIC_RELEASE);
-    snap_nheaders=snap_candidate_n=0;snap_slot_base=snap_slot_candidate=0;
+    snap_nheaders=snap_candidate_n=0;snap_slot_base=snap_slot_candidate=0;snap_imported=snap_import_allowed=0;
     snap_baseline.n=0;snap_game_count=0;snap_game_chip_bytes=0;snap_retry_op=0;
     snap_auto_manual=0;snap_auto_bound=0;snap_auto_history_n=0;snap_auto_next=0;
     snap_auto_nheaders=0;snap_auto_manifest_n=0;snap_auto_slave=snap_auto_exp=0;
@@ -2379,6 +2385,7 @@ void frf_snap_protocol_word(unsigned w)
     case 2:snap_auto_manual=1;if(snap_nheaders<FRF_SNAP_HDR_MAX)snap_headers[snap_nheaders++]=snap_latch;
            else snap_nheaders=FRF_SNAP_HDR_MAX+1;
            break;
+    case 6:snap_import_allowed=1;break;
     case 4:snap_candidate_n=(snap_latch&15);
            if((snap_latch&~0xffffu)!=FRF_SLOT_BYTES||snap_candidate_n>4)snap_candidate_n=0;
            break;
@@ -2418,8 +2425,13 @@ static void snap_prepare(void)
     for(unsigned i=0;i<snap_nheaders;i++)
         if(frf_snap_range_overlap(slots,(struct frf_snap_range){snap_headers[i],32}))goto fail;
     snap_slot_base=slots.addr;snap_session++;
-    for(unsigned i=0;i<snap_candidate_n;i++)
-        *(volatile uint32_t *)(uintptr_t)(snap_slot_base+i*FRF_SLOT_BYTES)=0;
+    for(unsigned i=0;i<snap_candidate_n;i++){
+        uint8_t *src=(uint8_t *)(uintptr_t)(snap_slot_base+i*FRF_SLOT_BYTES);
+        if(snap_import_allowed&&frf_slot_disk_valid(src,FRF_SLOT_BYTES))
+            snap_imported|=1u<<i;
+        else *(volatile uint32_t *)src=0;
+    }
+    __atomic_store_n(&snap_used,snap_imported,__ATOMIC_RELEASE);
     __atomic_store_n(&snap_slots,snap_candidate_n,__ATOMIC_RELEASE);
     __atomic_store_n(&snap_status,1,__ATOMIC_RELEASE);
     kprintf("[SNAP] registered %u slots; baseline %u chunks\n",snap_candidate_n,(unsigned)snap_baseline.n);
@@ -2549,10 +2561,13 @@ int frf_snap_cpu_address(uint32_t a,int stack)
 {
     /* A7 can point just past a block; the next push must still land inside. */
     if(stack){if(a<2||(a&1))return 0;a-=2;}
-    if(a<snap_game_chip_bytes)return 1;
-    for(size_t i=0;i<snap_game_count;i++)
-        if(a>=snap_game[i].addr+8u&&(uint64_t)a<frf_snap_end(snap_game[i]))return 1;
-    return 0;
+    return frf_disk_address_owned(snap_game,snap_game_count,snap_restore_mask,
+                                  snap_game_chip_bytes,a,stack?2u:1u);
+}
+int frf_snap_cpu_span(uint32_t a,uint32_t bytes)
+{
+    return frf_disk_address_owned(snap_game,snap_game_count,snap_restore_mask,
+                                  snap_game_chip_bytes,a,bytes);
 }
 static int snap_devices_ready(void)
 {
@@ -2577,6 +2592,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     if(!snap_find_game(count,&ng,&slave,&exp,&total)){snap_why(1);return -2;}
     if(!snap_pc_ok(pc,ng)){snap_why(2);return -6;}
     snap_game_count=ng;
+    snap_restore_mask=UINT64_MAX;
     if(!snap_read(slave+16,&snap_game_chip_bytes,0)||
        !frf_snap_chip_span_valid(snap_game_chip_bytes,chip_size)||
        !frf_snap_cpu_validate(ctx,ctx,ctx_bytes,pc)){snap_why(3);return -2;}
@@ -2586,6 +2602,23 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     h.aga_bytes=(uint32_t)aga_state_size();h.chip_bytes=snap_game_chip_bytes;h.nranges=(uint32_t)ng;
     if(ng>FRF_SNAP_RANGE_MAX)return -2;
     for(size_t i=0;i<ng;i++)h.ranges[i]=snap_game[i];
+    struct frf_lay3 layout={0};
+    snap_scan_deadline=cntvct()+cntfrq()/2;
+    for(unsigned i=0;i<snap_nheaders;i++){
+        uint32_t lo,hi;
+        if(snap_read(snap_headers[i]+20,&lo,0)&&snap_read(snap_headers[i]+24,&hi,0)&&
+           snap_game[0].addr>=lo&&snap_game[0].addr<hi){
+            (void)frf_lay_build(&layout,lo,hi,snap_baseline.r,snap_baseline.n,
+                snap_current.r,snap_current.n,snap_game,ng);
+            break;
+        }
+    }
+    uint64_t game_mask=0;
+    for(size_t i=0;i<ng;i++){
+        int kind=frf_disk_block_kind(snap_game[i],slave,exp,(const uint8_t *)(uintptr_t)snap_game[i].addr);
+        if(kind<0)return -2;
+        if(kind)game_mask|=UINT64_C(1)<<i;
+    }
     struct frf_vcia_snapshot cia;
     if(!frf_slot_layout(&h,FRF_SLOT_BYTES)||!snap_slot_map(slot,h.bytes))return -3;
     if(snap_storage_busy()||!frf_vcia_snapshot_capture(&cia))return -6;
@@ -2601,8 +2634,13 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
         memcpy(p,(const void *)(uintptr_t)snap_game[i].addr,snap_game[i].bytes);p+=snap_game[i].bytes;
     }
     h.checksum=frf_slot_hash(dst+FRF_SLOT_HDR_BYTES,h.bytes-FRF_SLOT_HDR_BYTES);
+    memset(dst,0,FRF_SLOT_HDR_BYTES);
+    memcpy(dst+FRF_LAY_OFF,&layout,sizeof layout);
+    h.layout_checksum=frf_slot_hash((const uint8_t *)&layout,sizeof layout);
+    h.game_mask_lo=(uint32_t)game_mask;h.game_mask_hi=(uint32_t)(game_mask>>32);
     h.header_checksum=frf_slot_header_hash(&h);
-    memset(dst,0,FRF_SLOT_HDR_BYTES);memcpy(dst,&h,sizeof h);
+    memcpy(dst,&h,sizeof h);
+    snap_imported&=~(1u<<slot);
     __asm__ volatile("dmb ish" ::: "memory");
     *(volatile uint32_t *)dst=FRF_SLOT_MAGIC;
     if(snap_auto_active()&&!snap_auto_bound){
@@ -2611,6 +2649,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
         snap_auto_bound=1;
     }
     __atomic_fetch_or(&snap_used,1u<<slot,__ATOMIC_RELEASE);
+    if(!frf_lay_valid(&layout)||!game_mask)snap_why(7);
     return 3;
 }
 static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
@@ -2624,22 +2663,47 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
     if(!snap_find_game(count,&ng,&slave,&exp,&total)){snap_why(1);return -2;}
     if(!snap_pc_ok(pc,ng)){snap_why(2);return -6;}
     snap_game_count=ng;
+    snap_restore_mask=UINT64_MAX;
     if(!snap_read(slave+16,&snap_game_chip_bytes,0)||
        !frf_snap_chip_span_valid(snap_game_chip_bytes,chip_size))return -2;
     if(!snap_slot_map(slot,FRF_SLOT_HDR_BYTES))return -3;
     const uint8_t *src=snap_slot_ptr(slot);
+    int disk=!!(snap_imported&(1u<<slot));
     struct frf_slot_header h;
     memcpy(&h,src,sizeof h);
     if(h.bytes<FRF_SLOT_HDR_BYTES||h.bytes>FRF_SLOT_BYTES||
        !snap_slot_map(slot,h.bytes)||h.slave_hash!=snap_slave_hash(slave))return -3;
     const uint8_t *p=src+FRF_SLOT_HDR_BYTES;
-    if(!frf_slot_validate(&h,FRF_SLOT_BYTES,snap_session,slave,exp,snap_game,ng,
+    if(disk&&!frf_slot_disk_header_valid(src,h.bytes)){snap_why(6);return -4;}
+    /* Imported slots are explicitly validated and must match the live
+       manifest, ABI, slave identity, and payload before any restore. */
+    if(!frf_slot_validate(&h,FRF_SLOT_BYTES,disk?h.session:snap_session,slave,exp,snap_game,ng,
             ctx_bytes,sizeof(struct frf_vcia_snapshot),aga_state_size(),snap_game_chip_bytes,p))return -3;
     const void *saved_cpu=p;p+=ctx_bytes;
     struct frf_vcia_snapshot cia;
     memcpy(&cia,p,sizeof cia);p+=sizeof cia;
     const void *saved_aga=p;p+=h.aga_bytes;
-    if(!frf_snap_cpu_validate(ctx,saved_cpu,ctx_bytes,h.pc)||
+    uint64_t mask=UINT64_MAX;
+    if(disk){
+        uint64_t live_mask=0,saved_mask=0;
+        const uint8_t *q=p+h.chip_bytes;
+        for(size_t i=0;i<ng;i++){
+            int l=frf_disk_block_kind(snap_game[i],slave,exp,(const uint8_t *)(uintptr_t)snap_game[i].addr);
+            int r=frf_disk_block_kind(snap_game[i],slave,exp,q);
+            if(l<0||r<0||l!=r){snap_why(6);return -4;}
+            if(l)live_mask|=UINT64_C(1)<<i;
+            if(r)saved_mask|=UINT64_C(1)<<i;
+            q+=snap_game[i].bytes;
+        }
+        if(!live_mask||live_mask!=saved_mask||saved_mask!=frf_slot_game_mask(&h)){
+            snap_why(6);return -4;
+        }
+        mask=live_mask;
+    }
+    snap_restore_mask=mask;
+    int cpu_ok=frf_snap_cpu_validate(ctx,saved_cpu,ctx_bytes,h.pc);
+    snap_restore_mask=UINT64_MAX;
+    if(!cpu_ok||
        !frf_vcia_snapshot_valid(&cia,cntfrq())||
        !aga_state_live_compatible(aga,saved_aga,h.aga_bytes)||!snap_devices_ready())return -4;
     /* Commit point: CPU0 and core3 stopped, all maps/ranges/checksums and
@@ -2649,7 +2713,10 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
        Our FRF slot stores only the game region, not the old OS's RAM. */
     memcpy(chip_va,p,h.chip_bytes);p+=h.chip_bytes;
     for(size_t i=0;i<ng;i++){
-        memcpy((void *)(uintptr_t)snap_game[i].addr,p,snap_game[i].bytes);p+=snap_game[i].bytes;
+        if(!disk)memcpy((void *)(uintptr_t)snap_game[i].addr,p,snap_game[i].bytes);
+        else frf_disk_copy_block((uint8_t *)(uintptr_t)snap_game[i].addr,p,
+                                  snap_game[i].bytes,!!(mask&(UINT64_C(1)<<i)));
+        p+=snap_game[i].bytes;
     }
     /* Source is a separate validated reserved slot; no overlap with targets.
        State load's validation cannot change while guest is stopped. */

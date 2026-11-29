@@ -24,7 +24,11 @@
 
 #ifdef AGA_PISTORM
 extern int aga_mode;
+#ifdef FRF_VIRTUAL_AGA
+#define FRF_PHYSICAL_IPL_ALLOWED() 0
+#else
 #define FRF_PHYSICAL_IPL_ALLOWED() (!aga_mode)
+#endif
 #else
 #define FRF_PHYSICAL_IPL_ALLOWED() 1
 #endif
@@ -285,7 +289,7 @@ static inline struct M68KTranslationUnit *FindUnitNoLRU()
     return NULL;
 }
 
-#ifdef PISTORM_CLASSIC
+#if defined(PISTORM_CLASSIC) && !defined(FRF_VIRTUAL_AGA)
 
 extern volatile unsigned char bus_lock;
 
@@ -350,7 +354,13 @@ int frf_snap_cpu_validate(const void *current,const void *saved,size_t bytes,uin
        v.ITT0!=c->ITT0||v.ITT1!=c->ITT1||v.DTT0!=c->DTT0||v.DTT1!=c->DTT1)return 0;
     if(!frf_snap_cpu_address(v.PC,0)||!frf_snap_cpu_address(c->PC,0)||
        !frf_snap_cpu_address(v.A[7].u32,1)||!frf_snap_cpu_address(c->A[7].u32,1))return 0;
-    if((v.VBR&3)||!frf_snap_cpu_address(v.VBR,0))return 0;
+    extern int frf_snap_cpu_span(uint32_t,uint32_t);
+    if((v.VBR&3)||!frf_snap_cpu_span(v.VBR,1024))return 0;
+    /* Inactive stack registers may still reference the live OS. They must
+       either remain identical to this run or point into restored game RAM. */
+    if((v.USP.u32!=c->USP.u32&&!frf_snap_cpu_address(v.USP.u32,1))||
+       (v.ISP.u32!=c->ISP.u32&&!frf_snap_cpu_address(v.ISP.u32,1))||
+       (v.MSP.u32!=c->MSP.u32&&!frf_snap_cpu_address(v.MSP.u32,1)))return 0;
     return !c->INTF.RESET&&!c->INTF.ARM_err&&!c->INTF.PPC;
 }
 void frf_snap_jit_reset(void)

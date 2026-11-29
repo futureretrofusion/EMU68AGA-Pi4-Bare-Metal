@@ -3287,7 +3287,7 @@ void do_reset()
        physical reset pulse. */
     aga_machine_reset();
 #ifdef FRF_VIRTUAL_AGA
-    if (aga_mode) {
+    {
         /* A guest RESET does not pulse real PiStorm pins. Kickstart nevertheless
            reruns Zorro Autoconfig on a warm reboot, so expose the ROM board
            chain from the beginning. Preserve SD controller and media state. */

@@ -2564,11 +2564,11 @@ static char *osd_num(char *p, int v)
 
 enum { OSD_LOOK, OSD_SCALE, OSD_ZOOM, OSD_SCAN, OSD_SCAN_SHAPE,
        OSD_SOFT_H, OSD_SOFT_V, OSD_MASK, OSD_VOLUME, OSD_STATE_SLOT,
-       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_PAD_RESYNC, OSD_PAD_ID, OSD_PAD_RX, OSD_PAD_STAGE, OSD_CLOSE, OSD_N };
+       OSD_STATE_SAVE, OSD_STATE_LOAD, OSD_PAD_RESYNC, OSD_PAD_ID, OSD_PAD_RX, OSD_PAD_STAGE, OSD_BUS_ATTEMPTS, OSD_CLOSE, OSD_N };
 static const char *const osd_label[OSD_N] = {
     "LOOK", "SCALE", "SIZE", "SCANLINES", "SCAN SHAPE",
     "SOFT H", "SOFT V", "CRT MASK", "HDMI VOLUME", "STATE SLOT",
-    "SAVE STATE", "LOAD STATE", "PAD RESYNC", "PAD USB ID", "PAD INPUT RX", "PAD USB STAGE", "CLOSE"
+    "SAVE STATE", "LOAD STATE", "PAD RESYNC", "PAD USB ID", "PAD INPUT RX", "PAD USB STAGE", "LEGACY BUS CALLS", "CLOSE"
 };
 static int osd_open,osd_row,osd_slot=1;
 static int osd_clamp(int v,int hi) {return v<0?0:v>hi?hi:v;}
@@ -2675,7 +2675,7 @@ static void frf_osd_render(uint32_t *dst)
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
                 if(!v){
                     unsigned why=frf_snap_detail();
-                    v=st==2?"SAVING":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                    v=st==2?"SAVING":st==3&&why==7?"RAM ONLY":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
                 }
             }
 #else
@@ -2687,7 +2687,7 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==5?"LOADING":st==4?"LOADED":st==-2?"GAME CHANGED":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+                if(!v)v=st==5?"LOADING":st<0&&frf_snap_detail()==6?"DISK MAP REFUSED":st==4?"LOADED":st==-2?"GAME CHANGED":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
             }
 #else
             v="DISABLED";
@@ -2716,6 +2716,16 @@ static void frf_osd_render(uint32_t *dst)
             unsigned stage=__atomic_load_n(&frf_r135_hid_last_stage,__ATOMIC_ACQUIRE);
             const char *hex="0123456789ABCDEF";
             buf[0]=hex[(stage>>4)&15];buf[1]=hex[stage&15];buf[2]=0;
+            break;
+        }
+        case OSD_BUS_ATTEMPTS:{
+#ifdef FRF_VIRTUAL_AGA
+            extern volatile uint32_t frf_legacy_bus_attempts;
+            uint32_t n=__atomic_load_n(&frf_legacy_bus_attempts,__ATOMIC_RELAXED);
+            osd_num(buf,(int)(n>9999999u?9999999u:n));
+#else
+            v="N/A";
+#endif
             break;
         }
         default:v="ESC";break;

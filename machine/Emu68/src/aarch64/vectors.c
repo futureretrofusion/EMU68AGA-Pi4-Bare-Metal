@@ -74,6 +74,7 @@ static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
     uint32_t v = (uint16_t)value;
 #ifdef FRF_SNAP_DEV_CAPTURE
     /* Diagnostic only; explicit request, no guest-memory restore. */
+    if(v==0x5CFCu){frf_snap_query=2;return 1;}
     if(v==0x5CFDu){frf_snap_query=1;return 1;}
     if(v==0x5CFEu){frf_snap_request_capture();return 1;}
     if((v&0xFFE2u)==0x5C80u || (v&0xFFF2u)==0x5CA0u){
@@ -1392,6 +1393,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (far == 0xDFF1F2 && size == 2) {
 #ifdef FRF_SNAP_DEV_CAPTURE
         if(frf_snap_query){
+            if(frf_snap_query==2){frf_snap_query=0;*value=0xA551u;return 1;}
             frf_snap_query=0;
             int st=frf_snap_slot_status();
             *value=frf_snap_status_word(st,frf_snap_slot_count());
@@ -1411,6 +1413,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_enabled && (far == 0xBFE001 || far == 0xBFE000 || far == 0xBFEC01)
         && aga_cia_read(far, size, value)) return 1;
 #endif
+#ifndef FRF_VIRTUAL_AGA
     if (aga_sandbox_active && far >= 0xBF0000 && far < 0xC00000) {
         aga_diag_cia((uint32_t)far, 0);
         if (size == 1) {
@@ -1420,6 +1423,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
             return 1;
         }
     }
+#endif
     if (aga_enabled) {
         if (far >= 0xDFF000 && far < 0xE00000) {
             /* A real floppy transfer for the sandbox is over when the real

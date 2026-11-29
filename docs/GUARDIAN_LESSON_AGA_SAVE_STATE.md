@@ -1,0 +1,13 @@
+# Guardian engineering lesson — porting AGA-STORM 1.123-1 save states
+Objective: reproduce the upstream lifecycle on a native emulator, not duplicate the hardware-specific implementation. Evidence: upstream tools/agaboot/state.c, whdwrap.c, arm/aga_snap.c; native frf_snap_lay3.h, frf_snap_slot.h, aga_glue.c and state_lifecycle.c. R153A desktop inference failed in physical tests; R154A explicit wrapper required; 1.154.1 C:WHDLoad.ori fixed wrong PROGDIR lookup.
+Exercises:
+1. Trace entry -> allocate slots -> read files -> hold allocations -> baseline -> game -> OSD -> detach -> atomic export. Draw ownership boundaries and identify which core writes the slots.
+2. Explain why upstream restores only slave/ExpMem/KickEmu blocks on disk loads and limits chip restore to ws_BaseMemSize. Never copy OS pointers across sessions.
+3. Run tests/test_pi4_r155a_lay3.c with gcc -std=c11 -O2 -Wall -Wextra -Werror. Add bottom-up, large reservation, overlapping/malformed and hold rollback tests. Explain why file checksums are not authorization.
+4. Verify native snapshot CPU, CIA, AGA, MMU and DMA quiescence; implement imported-state selective restore using live ownership, exact layout, validated PC/A7/VBR in restored regions, preserve live OS metadata. Reject incompatible version or map before any write. Do not merely remove session checks.
+5. Verify buffered strict PackBits import, reject trailing bytes/truncated file, preserve old state on failed write, don't overwrite clean imported files.
+6. Require hardware gate: save, same-session load, quit, file exists, cold boot, launch same title, restore, quit cleanly to Workbench. Different title, changed layout and corrupt file must refuse without damage. Host compile/test is not hardware evidence.
+Report actual commands, output, changed files, remaining gaps. No self-approval or autonomous disk deployment. Current R155A imported restoration deliberately locked pending these gates; do not claim full parity. Use the existing Guardian workflows, not a new service.
+
+## R155B follow-up
+The source now implements guarded cross-session restore and removes the physical backend at link time. Validate these changes independently. Inspect the actual linker map, not merely feature names. Confirm three ARM64 instructions for the runtime IPL guard are gone from MainLoop. Explain why a compatibility stub is different from physical hardware access, and why native GPIO for USB/UART or platform hardware is not necessarily a PiStorm transaction. Repeat the host verification and the on-device acceptance sequence; no claims of physical success until recorded.
