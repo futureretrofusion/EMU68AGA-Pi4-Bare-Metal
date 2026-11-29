@@ -2325,7 +2325,7 @@ unsigned frf_snap_take_request(void)
     if(__atomic_load_n(&frf_snap_requested,__ATOMIC_RELAXED))
         op=__atomic_exchange_n(&frf_snap_requested,0u,__ATOMIC_ACQ_REL);
     if(op){
-        snap_retry_op=0;snap_retry_until=cntvct()+cntfrq();
+        snap_retry_op=0;snap_retry_until=cntvct()+3*cntfrq();
         return op;
     }
     if(snap_retry_op&&cntvct()>=snap_retry_at){
@@ -2367,6 +2367,7 @@ void frf_snap_reset_session(void)
     snap_auto_nheaders=0;snap_auto_manifest_n=0;snap_auto_slave=snap_auto_exp=0;
     __atomic_store_n(&snap_auto_due,0,__ATOMIC_RELEASE);
 }
+static void snap_prepare(void);
 void frf_snap_protocol_word(unsigned w)
 {
     if((w&0xffe2u)==0x5c80u){snap_latch=(snap_latch<<4)|((w&1)|((w>>1)&14));return;}
@@ -2391,7 +2392,8 @@ void frf_snap_protocol_word(unsigned w)
            break;
     case 3:
         __atomic_store_n(&snap_status,6,__ATOMIC_RELEASE);
-        if(!snap_queue(2))__atomic_store_n(&snap_status,-1,__ATOMIC_RELEASE);
+        /* Original state.c calls this within Forbid/Disable. */
+        snap_prepare();
         break;
     }
 }
@@ -2427,8 +2429,12 @@ static void snap_prepare(void)
     snap_slot_base=slots.addr;snap_session++;
     for(unsigned i=0;i<snap_candidate_n;i++){
         uint8_t *src=(uint8_t *)(uintptr_t)(snap_slot_base+i*FRF_SLOT_BYTES);
-        if(snap_import_allowed&&frf_slot_disk_valid(src,FRF_SLOT_BYTES))
+        if(frf_slot_disk_valid(src,FRF_SLOT_BYTES)){
+            struct frf_slot_header *h=(struct frf_slot_header*)src;
+            h->dirty=0;h->from_disk=1;h->session=snap_session;
+            h->header_checksum=frf_slot_header_hash(h);
             snap_imported|=1u<<i;
+        }
         else *(volatile uint32_t *)src=0;
     }
     __atomic_store_n(&snap_used,snap_imported,__ATOMIC_RELEASE);
@@ -2585,7 +2591,8 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
 {
     unsigned count=frf_snap_slot_count();
     if(slot>=count||(!snap_auto_active()&&!snap_baseline.n))return -1;
-    if(snap_storage_busy()||aga_blit_pending(aga))return -6;
+    if(snap_storage_busy()){snap_why(8);return -6;}
+    if(aga_blit_pending(aga)){snap_why(9);return -6;}
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
     size_t ng;uint32_t slave,exp,total;
@@ -2621,7 +2628,8 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     }
     struct frf_vcia_snapshot cia;
     if(!frf_slot_layout(&h,FRF_SLOT_BYTES)||!snap_slot_map(slot,h.bytes))return -3;
-    if(snap_storage_busy()||!frf_vcia_snapshot_capture(&cia))return -6;
+    if(snap_storage_busy()){snap_why(8);return -6;}
+    if(!frf_vcia_snapshot_capture(&cia)){snap_why(10);return -6;}
     uint8_t *dst=snap_slot_ptr(slot);
     /* All checks precede modification of the borrowed slot. */
     __atomic_fetch_and(&snap_used,~(1u<<slot),__ATOMIC_ACQ_REL);
@@ -2638,6 +2646,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     memcpy(dst+FRF_LAY_OFF,&layout,sizeof layout);
     h.layout_checksum=frf_slot_hash((const uint8_t *)&layout,sizeof layout);
     h.game_mask_lo=(uint32_t)game_mask;h.game_mask_hi=(uint32_t)(game_mask>>32);
+    h.dirty=frf_lay_valid(&layout)&&game_mask!=0;
     h.header_checksum=frf_slot_header_hash(&h);
     memcpy(dst,&h,sizeof h);
     snap_imported&=~(1u<<slot);
@@ -2656,7 +2665,8 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
 {
     unsigned count=frf_snap_slot_count();
     if(slot>=count||!frf_snap_slot_used(slot)||!snap_baseline.n)return -1;
-    if(snap_storage_busy()||aga_blit_pending(aga))return -6;
+    if(snap_storage_busy()){snap_why(8);return -6;}
+    if(aga_blit_pending(aga)){snap_why(9);return -6;}
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
     size_t ng;uint32_t slave,exp,total;
@@ -2708,7 +2718,7 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
        !aga_state_live_compatible(aga,saved_aga,h.aga_bytes)||!snap_devices_ready())return -4;
     /* Commit point: CPU0 and core3 stopped, all maps/ranges/checksums and
        context validated. A failed CIA idle check writes nothing. */
-    if(!frf_vcia_snapshot_restore_if_idle(&cia))return -6;
+    if(!frf_vcia_snapshot_restore_if_idle(&cia)){snap_why(10);return -6;}
     /* 1.123-1 safety fix: AmigaOS owns the region above ws_BaseMemSize.
        Our FRF slot stores only the game region, not the old OS's RAM. */
     memcpy(chip_va,p,h.chip_bytes);p+=h.chip_bytes;
@@ -2748,6 +2758,7 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
         __atomic_store_n(&snap_status,load?5:2,__ATOMIC_RELEASE);
         int status=-4;snap_why(5);
         if(frf_snap_start(&frf_snap_gate)){
+            __asm__ volatile("sev" ::: "memory");
             uint64_t t=cntvct(),limit=cntfrq()/5;
             while(frf_snap_phase(&frf_snap_gate)==FRF_SNAP_REQUEST&&cntvct()-t<limit)
                 __asm__ volatile("yield" ::: "memory");
@@ -2760,13 +2771,13 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
                     __asm__ volatile("yield" ::: "memory");
                 if(frf_snap_phase(&frf_snap_gate)!=FRF_SNAP_IDLE)
                     kprintf("[SNAP] core3 release acknowledgement timed out\n");
-            }else frf_snap_cancel(&frf_snap_gate);
+            }else {frf_snap_cancel(&frf_snap_gate);__asm__ volatile("sev" ::: "memory");}
         }
         if(status==-6&&cntvct()<snap_retry_until){
             snap_retry_op=op;snap_retry_at=cntvct()+cntfrq()/50;
             return 0;
         }
-        if(status>=0)snap_why(0);
+        if(status>=0&&frf_snap_detail()!=7)snap_why(0);
         __atomic_store_n(&snap_status,status,__ATOMIC_RELEASE);
         kprintf("[SNAP] %s slot %u status %d\n",load?"load":"save",slot+1,status);
         if(status==3)aga_diag_log("[SNAP] saved game-owned Chip RAM and Fast RAM");

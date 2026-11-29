@@ -2675,7 +2675,7 @@ static void frf_osd_render(uint32_t *dst)
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
                 if(!v){
                     unsigned why=frf_snap_detail();
-                    v=st==2?"SAVING":st==3&&why==7?"RAM ONLY":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                    v=st==2?"SAVING":st==3&&why==7?"RAM ONLY":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?(frf_snap_detail()==8?"STORAGE BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
                 }
             }
 #else
@@ -2687,7 +2687,7 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==5?"LOADING":st<0&&frf_snap_detail()==6?"DISK MAP REFUSED":st==4?"LOADED":st==-2?"GAME CHANGED":st==-6?"BUSY":st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+                if(!v)v=st==5?"LOADING":st<0&&frf_snap_detail()==6?"DISK MAP REFUSED":st==4?"LOADED":st==-2?"GAME CHANGED":st==-6?(frf_snap_detail()==8?"STORAGE BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
             }
 #else
             v="DISABLED";

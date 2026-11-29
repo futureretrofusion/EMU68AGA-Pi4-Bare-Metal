@@ -67,12 +67,42 @@ extern uint32_t EPOCH;
 #if defined(AGA_PISTORM) && defined(FRF_VIRTUAL_AGA)
 #ifdef FRF_SNAP_DEV_CAPTURE
 static unsigned frf_snap_query;
+static unsigned frf_agaboot_sel,frf_agaboot_remaining;
+static int frf_agaboot_diag_select(uint64_t far,int size,uint64_t value)
+{
+    if(far!=0xDFF1E8u||size!=2)return 0;
+    unsigned v=(uint16_t)value;
+    frf_agaboot_remaining=0;
+    if(v==147||v==148||v==0x1803){frf_agaboot_remaining=2;}
+    else if(v==0x1804||v==0x1807){frf_agaboot_remaining=1;}
+    else return 0;
+    frf_agaboot_sel=v;return 1;
+}
+static int frf_agaboot_diag_read(uint64_t far,int size,uint64_t *value)
+{
+    if(far!=0xDFF1EAu||size!=2||!frf_agaboot_remaining)return 0;
+    unsigned n=--frf_agaboot_remaining;
+    switch(frf_agaboot_sel){
+    case 147:case 148:*value=n?0:4;break;
+    case 0x1803:*value=n?(1123001u>>16):(1123001u&65535u);break;
+    case 0x1804:*value=1;break; /* virtual chipset owns machine since boot */
+    case 0x1807:*value=0x80;break; /* original state capability bit */
+    default:return 0;
+    }
+    return 1;
+}
 #endif
 static int frf_pi4_agaboot_picture_write(uint64_t far, int size, uint64_t value)
 {
+    #ifdef FRF_SNAP_DEV_CAPTURE
+    if(frf_agaboot_diag_select(far,size,value))return 1;
+#endif
     if (far != 0xDFF1F2u || size != 2) return 0;
     uint32_t v = (uint16_t)value;
 #ifdef FRF_SNAP_DEV_CAPTURE
+    /* Original in-place lifecycle: never stop the virtual chipset. */
+    if(v==0x5A0Du)return 1;
+    if(v==0x5A0Eu){aga_video_request_rtg_return();return 1;}
     /* Diagnostic only; explicit request, no guest-memory restore. */
     if(v==0x5CFCu){frf_snap_query=2;return 1;}
     if(v==0x5CFDu){frf_snap_query=1;return 1;}
@@ -762,19 +792,24 @@ int frf_vcia_snapshot_capture(struct frf_vcia_snapshot *dst)
 {
     if(!dst)return 0;
     frf_vcia_lock();
-    /* Avoid taking a state in the middle of the host keyboard wire protocol.
-       The pending physical input queue is not part of a WHDLoad game. */
-    int ok=!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
-           frf_kbd_qr==frf_kbd_qw;
-    if(ok){
-        memset(dst,0,sizeof *dst);
-        dst->cia[0]=frf_ciaa;dst->cia[1]=frf_ciab;
-        dst->e_frac=frf_vcia_e_frac;dst->a_tod_frac=frf_vcia_a_tod_frac;
-        dst->b_tod_frac=frf_vcia_b_tod_frac;dst->freq=frf_cntfrq();
-        dst->overlay=overlay;
-        dst->takeover_pending=__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
-        ok=frf_vcia_snapshot_valid(dst,dst->freq);
+    memset(dst,0,sizeof *dst);
+    dst->cia[0]=frf_ciaa;dst->cia[1]=frf_ciab;
+    dst->e_frac=frf_vcia_e_frac;dst->a_tod_frac=frf_vcia_a_tod_frac;
+    dst->b_tod_frac=frf_vcia_b_tod_frac;dst->freq=frf_cntfrq();
+    dst->overlay=overlay;
+    dst->takeover_pending=__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+    uint64_t now=frf_vcia_last_tick?frf_vcia_last_tick:frf_cntvct();
+    dst->tx_active=frf_kbd_tx_active;dst->tx_sdr=frf_kbd_tx_sdr;
+    dst->wait_ack=frf_kbd_wait_ack;dst->ack_active=frf_kbd_ack_active;
+    if(dst->tx_active&&frf_kbd_tx_done>now)dst->tx_remaining=frf_kbd_tx_done-now;
+    if(dst->ack_active&&now>frf_kbd_ack_start){
+        uint64_t age=now-frf_kbd_ack_start;
+        dst->ack_elapsed=age>dst->freq?dst->freq:age;
     }
+    if(frf_kbd_next_tick>now)dst->next_remaining=frf_kbd_next_tick-now;
+    dst->qcount=(frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u);
+    for(unsigned i=0;i<dst->qcount;i++)dst->queue[i]=frf_kbd_q[(frf_kbd_qr+i)&(FRF_KBD_QN-1u)];
+    int ok=frf_vcia_snapshot_valid(dst,dst->freq);
     frf_vcia_unlock();
     return ok;
 }
@@ -782,14 +817,19 @@ int frf_vcia_snapshot_restore_if_idle(const struct frf_vcia_snapshot *s)
 {
     if(!frf_vcia_snapshot_valid(s,frf_cntfrq()))return 0;
     frf_vcia_lock();
-    int ok=!overlay&&!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
-           frf_kbd_qr==frf_kbd_qw&&
-           !__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+    int ok=!overlay&&!__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
     if(ok){
         frf_ciaa=s->cia[0];frf_ciab=s->cia[1];
         frf_vcia_e_frac=s->e_frac;frf_vcia_a_tod_frac=s->a_tod_frac;frf_vcia_b_tod_frac=s->b_tod_frac;
-        /* Paula INTREQ is restored by the chipset image, not re-raised here.
-           Core3 rebases its wall clock when the held transaction releases. */
+        uint64_t now=frf_vcia_last_tick?frf_vcia_last_tick:frf_cntvct();
+        frf_kbd_tx_active=s->tx_active;frf_kbd_tx_sdr=s->tx_sdr;
+        frf_kbd_wait_ack=s->wait_ack;frf_kbd_ack_active=s->ack_active;
+        frf_kbd_tx_done=now+s->tx_remaining;
+        frf_kbd_ack_start=now>=s->ack_elapsed?now-s->ack_elapsed:0;
+        frf_kbd_next_tick=now+s->next_remaining;
+        frf_kbd_qr=0;frf_kbd_qw=s->qcount;
+        memcpy(frf_kbd_q,s->queue,s->qcount);
+        frf_r88_kbd_qdepth=s->qcount;frf_r88_kbd_waiting_ack=s->wait_ack;
     }
     frf_vcia_unlock();
     return ok;
@@ -1389,6 +1429,9 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_chip_read(far, size, value, value2)) return 1;   /* no-MMU: chip RAM from chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
+    #ifdef FRF_SNAP_DEV_CAPTURE
+    if(frf_agaboot_diag_read(far,size,value))return 1;
+#endif
     if (frf_vcia_read(far, size, value)) return 1;
     if (far == 0xDFF1F2 && size == 2) {
 #ifdef FRF_SNAP_DEV_CAPTURE

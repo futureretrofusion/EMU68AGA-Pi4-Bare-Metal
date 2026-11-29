@@ -1,18 +1,22 @@
-/* Native FRF snapshot ABI; not binary-compatible with PiStorm AST1. */
+/* Original agaboot AST1 envelope; native payload ABI is separately versioned. */
 #ifndef FRF_SNAP_SLOT_H
 #define FRF_SNAP_SLOT_H
 #include "frf_snap_ranges.h"
 #include <string.h>
+#include <stddef.h>
 #include "frf_snap_lay3.h"
-#define FRF_SLOT_MAGIC 0x46535331u /* FSS1 */
-#define FRF_SLOT_VERSION 0x00015502u
+#define FRF_SLOT_MAGIC 0x41535431u /* AST1 */
+#define FRF_SLOT_VERSION 0x46520156u /* native payload, not hybrid CIA state */
 #define FRF_SLOT_BYTES (40u<<20)
 #define FRF_SLOT_HDR_BYTES 4096u
 struct frf_slot_header {
- uint32_t magic,version,session,bytes,checksum,pc,slave,expmem;
+ uint32_t magic,session,seq,version,dirty,from_disk,bytes;
+ uint32_t checksum,pc,slave,expmem;
  uint32_t ctx_bytes,cia_bytes,aga_bytes,chip_bytes,fast_bytes,nranges,header_checksum,slave_hash,layout_checksum,game_mask_lo,game_mask_hi;
  struct frf_snap_range ranges[FRF_SNAP_RANGE_MAX];
 };
+_Static_assert(offsetof(struct frf_slot_header,dirty)==16 && offsetof(struct frf_slot_header,bytes)==24, "original agaboot ABI");
+_Static_assert(sizeof(struct frf_slot_header)<=FRF_LAY_OFF, "LAY3 offset");
 static inline uint32_t frf_slot_hash(const uint8_t *p,size_t n){
  uint32_t h=2166136261u;for(size_t i=0;i<n;i++)h=(h^p[i])*16777619u;return h;
 }
