@@ -209,7 +209,13 @@ int      aga_audio_steps(aga_t *a, aga_step_t *out, int max, uint64_t *now);
 int      aga_disk_insert(aga_t *a, int drive, const uint8_t *adf, uint32_t size, int wprot); /* copies; 0 = ok */
 void     aga_disk_eject(aga_t *a, int drive);
 int      aga_disk_inserted(const aga_t *a, int drive);
+/* Register routing: standalone DF0 exists even with no media. NOT busy. */
 int      aga_disk_active(const aga_t *a);
+/* Snapshot storage policy: disk controller/image state is not serialized.
+ * Empty drives can never perform MFM DMA; inserted media stays excluded.
+ * Call with the chipset held. */
+enum { AGA_SNAP_DISK_EMPTY=0, AGA_SNAP_DISK_MEDIA=1, AGA_SNAP_DISK_DMA=2 };
+int      aga_disk_snapshot_status(const aga_t *a);
 const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty);
 /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */
 void     aga_disk_cia_prb(aga_t *a, uint8_t prb);

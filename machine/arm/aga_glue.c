@@ -2556,17 +2556,25 @@ static int snap_pc_ok(uint32_t pc,size_t ng)
     for(size_t i=0;i<ng;i++)if(pc-snap_game[i].addr<snap_game[i].bytes)return 1;
     return 0;
 }
-static int snap_storage_busy(void)
+#include "frf_snap_storage.h"
+static unsigned snap_storage_reason(void)
 {
-    if(aga_disk_active(aga))return 1;
+    unsigned reason=frf_snap_floppy_reason(aga);
+    if(reason)return reason;
 #ifdef FRF_PI4_XHCI_HID
     volatile struct frf_um_shared *m=__atomic_load_n(&frf_um_host,__ATOMIC_ACQUIRE);
-    if(m&&m->magic==FRF_UM_MAGIC){
-        unsigned st=__atomic_load_n(&m->state,__ATOMIC_ACQUIRE);
-        if(st==FRF_UM_REQ||st==FRF_UM_BUSY)return 1;
-    }
+    if(frf_snap_usb_busy(m))return FRF_SNAP_USB_BUSY;
 #endif
     return 0;
+}
+static int snap_storage_guard(void)
+{
+    unsigned why=snap_storage_reason();
+    if(!why)return 0;
+    snap_why(why);
+    /* Inserted media cannot be rewound by this format. A real transfer
+       can drain between retries, but an idle inserted disk must be ejected. */
+    return why==FRF_SNAP_FLOPPY_MEDIA?-1:-6;
 }
 int frf_snap_cpu_address(uint32_t a,int stack)
 {
@@ -2582,8 +2590,7 @@ int frf_snap_cpu_span(uint32_t a,uint32_t bytes)
 }
 static int snap_devices_ready(void)
 {
-    if(snap_storage_busy()||aga_hdmi_ahi_live()||!aga_state_live_ready(aga))return 0;
-    for(int i=0;i<AGA_MAX_DRIVES;i++)if(aga_disk_inserted(aga,i))return 0;
+    if(snap_storage_reason()||aga_hdmi_ahi_live()||!aga_state_live_ready(aga))return 0;
     return 1;
 }
 static uint32_t snap_slave_hash(uint32_t slave)
@@ -2596,7 +2603,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
 {
     unsigned count=frf_snap_slot_count();
     if(slot>=count||(!snap_auto_active()&&!snap_baseline.n))return -1;
-    if(snap_storage_busy()){snap_why(8);return -6;}
+    {int storage=snap_storage_guard();if(storage)return storage;}
     if(aga_blit_pending(aga)){snap_why(9);return -6;}
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
@@ -2635,7 +2642,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     }
     struct frf_vcia_snapshot cia;
     if(!frf_slot_layout(&h,FRF_SLOT_BYTES)||!snap_slot_map(slot,h.bytes))return -3;
-    if(snap_storage_busy()){snap_why(8);return -6;}
+    {int storage=snap_storage_guard();if(storage)return storage;}
     if(!frf_vcia_snapshot_capture(&cia)){snap_why(10);return -6;}
     uint8_t *dst=snap_slot_ptr(slot);
     /* All checks precede modification of the borrowed slot. */
@@ -2672,7 +2679,7 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
 {
     unsigned count=frf_snap_slot_count();
     if(slot>=count||!frf_snap_slot_used(slot)||!snap_baseline.n)return -1;
-    if(snap_storage_busy()){snap_why(8);return -6;}
+    {int storage=snap_storage_guard();if(storage)return storage;}
     if(aga_blit_pending(aga)){snap_why(9);return -6;}
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
@@ -2722,7 +2729,9 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
     snap_restore_mask=UINT64_MAX;
     if(!cpu_ok||
        !frf_vcia_snapshot_valid(&cia,cntfrq())||
-       !aga_state_live_compatible(aga,saved_aga,h.aga_bytes)||!snap_devices_ready())return -4;
+       !aga_state_live_compatible(aga,saved_aga,h.aga_bytes))return -4;
+    {int storage=snap_storage_guard();if(storage)return storage;}
+    if(!snap_devices_ready())return -4;
     /* Commit point: CPU0 and core3 stopped, all maps/ranges/checksums and
        context validated. A failed CIA idle check writes nothing. */
     if(!frf_vcia_snapshot_restore_if_idle(&cia)){snap_why(10);return -6;}
@@ -2807,7 +2816,7 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
         tlsf_free(tlsf,buf);frf_snap_last_status=-3;return 0;
     }
     struct frf_vcia_snapshot cia;
-    if(!aga_disk_active(aga)&&frf_vcia_snapshot_capture(&cia)){
+    if(!snap_storage_reason()&&frf_vcia_snapshot_capture(&cia)){
         memcpy(buf,ctx,ctx_bytes);
         memcpy(buf+ctx_bytes,&cia,sizeof cia);
         uint8_t *state=buf+ctx_bytes+sizeof cia;

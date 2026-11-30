@@ -198,6 +198,25 @@ int aga_disk_active(const aga_t *a)
     return 0;
 }
 
+int aga_disk_snapshot_status(const aga_t *a)
+{
+    if (!a || !a->dsk) return AGA_SNAP_DISK_EMPTY;
+    const disk_t *d = a->dsk;
+    int media = 0, spinning = 0;
+    for (int i = 0; i < AGA_MAX_DRIVES; ++i) {
+        if (!d->drv[i].inserted) continue;
+        media = 1;
+        if (d->drv[i].motor) spinning = 1;
+    }
+    /* Match dsk_line_tick: with no inserted spinning drive there are
+     * no MFM words, so even stale DSKLEN/motor bits cannot transfer.
+     * Do not clear hardware latches or reset the virtual drive. */
+    if (spinning && d->dma_active && d->dma_left > 0 &&
+        aga_dma_enabled(a, DMAF_DSKEN))
+        return AGA_SNAP_DISK_DMA;
+    return media ? AGA_SNAP_DISK_MEDIA : AGA_SNAP_DISK_EMPTY;
+}
+
 const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty)
 {
     if (!aga_disk_inserted(a, drive)) return NULL;
