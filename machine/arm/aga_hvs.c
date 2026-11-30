@@ -2675,7 +2675,7 @@ static void frf_osd_render(uint32_t *dst)
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
                 if(!v){
                     unsigned why=frf_snap_detail();
-                    v=st==2?"SAVING":st==3&&why==7?"RAM ONLY":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==11?"EJECT FLOPPY":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?(frf_snap_detail()==8?"USB STORAGE BUSY":frf_snap_detail()==12?"FLOPPY DMA BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
+                    v=st==2?"SAVING":st==3&&why==7?"RAM ONLY":st==3?"SAVE ON EXIT":st<0&&why==1?"NO GAME MEM":st<0&&why==2?"PC OUTSIDE":st<0&&why==3?"CPU CONTEXT":st<0&&why==11?"EJECT FLOPPY":st<0&&why==4?"DEVICE BUSY":st<0&&why==5?"CORE3 TIMEOUT":st==-6?(frf_snap_detail()==8?"USB STORAGE BUSY":frf_snap_detail()==12?"FLOPPY DMA BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"SAVED":"ENTER";
                 }
             }
 #else

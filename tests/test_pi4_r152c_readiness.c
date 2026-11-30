@@ -11,7 +11,8 @@ int main(void){
  assert(!frf_snap_readiness(1,1,1));
  assert(!strcmp(frf_snap_readiness(0,1,FRF_SNAP_REG_NO_POOL),"NO HOST RAM"));
  assert(!strcmp(frf_snap_readiness(0,1,FRF_SNAP_REG_AUTO_WAIT),"WAIT DESKTOP"));
- for(int st=-14;st<=6;st++)for(unsigned slots=0;slots<=4;slots++){
+ assert(!strcmp(frf_snap_readiness(0,1,FRF_SNAP_REG_HOOK),"WHD HOOK NEEDED"));
+ for(int st=-15;st<=6;st++)for(unsigned slots=0;slots<=4;slots++){
     unsigned w=frf_snap_status_word(st,slots);
     assert((w&0xff00)==0xa500&&((w>>4)&7)==slots);
     assert(((w&0x80)?-(int)(w&15):(int)(w&15))==st);

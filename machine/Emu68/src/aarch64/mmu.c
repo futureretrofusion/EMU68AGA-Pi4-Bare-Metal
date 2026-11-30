@@ -353,7 +353,7 @@ void mmu_init()
 #ifdef FRF_SNAP_DEV_CAPTURE
             /* Hidden from /memory and the guest: do not map this pool into
                TTBR0. The existing privileged physical alias is sufficient. */
-            if(!frf_snap_pool_count && !(addr&4095u) && !(size&4095u)){
+            if(0 && !frf_snap_pool_count && !(addr&4095u) && !(size&4095u)){
                 unsigned n=frf_auto_pool_count(size);
                 if(n){
                     size-=(uintptr_t)n*FRF_AUTO_RESERVE;

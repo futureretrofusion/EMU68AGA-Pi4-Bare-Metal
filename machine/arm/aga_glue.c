@@ -2343,7 +2343,7 @@ unsigned frf_snap_slot_count(void){return __atomic_load_n(&snap_slots,__ATOMIC_A
 unsigned frf_snap_slot_used(unsigned i){return i<4&&(__atomic_load_n(&snap_used,__ATOMIC_ACQUIRE)&(1u<<i));}
 int frf_snap_slot_status(void){
     int st=__atomic_load_n(&snap_status,__ATOMIC_ACQUIRE);
-    if(!frf_snap_slot_count()&&!st)return frf_snap_pool_count?FRF_SNAP_REG_AUTO_WAIT:FRF_SNAP_REG_NO_POOL;
+    if(!frf_snap_slot_count()&&!st)return frf_snap_pool_count?FRF_SNAP_REG_AUTO_WAIT:FRF_SNAP_REG_HOOK;
     return st;
 }
 int frf_snap_request_slot(unsigned i)

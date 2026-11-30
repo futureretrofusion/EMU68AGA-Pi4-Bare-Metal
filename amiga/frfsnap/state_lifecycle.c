@@ -18,6 +18,8 @@
 #define CTRL (*(volatile UWORD *)0xDFF1F2)
 #define KEEP (64UL<<20)
 #define CHUNK 32768u
+/* Original AGA-STORM 1.123-1 file envelope; native payload is versioned. */
+#define STORM_FILE_MAGIC "AGAST001"
 #define PACKCAP (CHUNK+CHUNK/128+32)
 static UBYTE *mem;
 static ULONG count;
@@ -36,7 +38,7 @@ static int exists(const char *s){BPTR l=Lock((STRPTR)s,ACCESS_READ);if(l){UnLock
 /* Verify the entire file against regenerated encoded bytes, before replacing
    an existing state. No disk write occurs while WHDLoad owns the machine. */
 static int stream(BPTR f,const UBYTE *src,ULONG n,UBYTE *pack,UBYTE *check,int verify){
- UBYTE head[12];memcpy(head,FRF_SNAP_FILE_MAGIC,8);
+ UBYTE head[12];memcpy(head,STORM_FILE_MAGIC,8);
  head[8]=n>>24;head[9]=n>>16;head[10]=n>>8;head[11]=n;
  if(verify){
    if(Read(f,check,12)!=12||memcmp(head,check,12))return 0;
@@ -54,9 +56,9 @@ static int stream(BPTR f,const UBYTE *src,ULONG n,UBYTE *pack,UBYTE *check,int v
 static int export_slot(unsigned slot,const UBYTE *src){
  struct frf_slot_header h;
  memcpy(&h,src,sizeof h);
- if(!frf_slot_disk_valid(src,FRF_SLOT_BYTES))return 0;
+ if(!h.dirty||!frf_slot_disk_valid(src,FRF_SLOT_BYTES))return 0;
  char name[32],tmp[40],bak[40];
- sprintf(name,"FRF.state%u",slot+1);
+ sprintf(name,"AGA-STORM-FRF.state%u",slot+1);
  sprintf(tmp,"%s.new",name);sprintf(bak,"%s.bak",name);
  /* Preserve files left by a prior interrupted transaction for recovery. */
  if(exists(tmp)||exists(bak))return 0;
@@ -74,7 +76,8 @@ static int export_slot(unsigned slot,const UBYTE *src){
  else if(backed)Rename((STRPTR)bak,(STRPTR)name);
 done:
  if(created)DeleteFile((STRPTR)tmp);
- if(pack)FreeVec(pack);if(check)FreeVec(check);
+ if(pack)FreeVec(pack);
+ if(check)FreeVec(check);
  return ok;
 }
 /* Read the same PackBits stream as upstream. Exact output and EOF,
@@ -91,7 +94,7 @@ static int inbyte(struct frf_reader *r){
 /* A header-only probe may stop inside a run. Full reads must consume
  * exactly the declared decoded bytes and reach a clean EOF. */
 static int read_slot(unsigned slot,UBYTE *dst,int head_only){
- char name[32];sprintf(name,"FRF.state%u",slot+1);
+ char name[32];sprintf(name,"AGA-STORM-FRF.state%u",slot+1);
  BPTR f=Open((STRPTR)name,MODE_OLDFILE);if(!f)return 0;
  UBYTE *buf=AllocVec(CHUNK,MEMF_ANY);
  if(!buf){Close(f);return 0;}
@@ -99,7 +102,7 @@ static int read_slot(unsigned slot,UBYTE *dst,int head_only){
  UBYTE h[12];int ok=1;
  for(unsigned k=0;k<12;k++){int c=inbyte(&r);if(c<0){ok=0;break;}h[k]=(UBYTE)c;}
  ULONG n=ok?((ULONG)h[8]<<24)|((ULONG)h[9]<<16)|((ULONG)h[10]<<8)|h[11]:0,i=0;
- if(!ok||memcmp(h,FRF_SNAP_FILE_MAGIC,8)||n<FRF_SLOT_HDR_BYTES||n>FRF_SLOT_BYTES)ok=0;
+ if(!ok||memcmp(h,STORM_FILE_MAGIC,8)||n<FRF_SLOT_HDR_BYTES||n>FRF_SLOT_BYTES)ok=0;
  ULONG want=head_only?FRF_SLOT_HDR_BYTES:n;
  while(ok&&i<want){
     int c=inbyte(&r);
@@ -220,10 +223,16 @@ int frf_states_leave(void){
     exporting/FreeMem. No slot is accessible to OSD once detached. */
  Disable();cmd(0);UWORD st=status();Enable();
  if((st&0xff00u)!=0xa500u||((st>>4)&7u))return 0; /* fail closed; don't free live memory */
- int written=0;
+ int written=0,requested=0;
  for(ULONG i=0;i<count;i++)if(*(ULONG *)(mem+i*FRF_SLOT_BYTES)==FRF_SLOT_MAGIC&&
-     (!imported[i]||imported[i]!=((struct frf_slot_header *)(mem+i*FRF_SLOT_BYTES))->header_checksum))
-     written+=export_slot(i,mem+i*FRF_SLOT_BYTES);
+     ((struct frf_slot_header *)(mem+i*FRF_SLOT_BYTES))->dirty)
+     {requested++;written+=export_slot(i,mem+i*FRF_SLOT_BYTES);}
  release_holds();FreeMem(mem,count*FRF_SLOT_BYTES);mem=NULL;count=0;
+ /* Log only after detach/release: never perturb the prelaunch layout. */
+ BPTR log=Open((STRPTR)"RAM:AGA-STORM-FRF.log",MODE_NEWFILE);
+ if(log){
+    char msg[96];sprintf(msg,"AGA-STORM-FRF: %d of %d dirty slots written on game exit.\n",written,requested);
+    Write(log,msg,strlen(msg));Close(log);
+ }
  return written;
 }

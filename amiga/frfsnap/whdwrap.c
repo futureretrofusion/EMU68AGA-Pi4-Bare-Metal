@@ -1,6 +1,27 @@
-/* Adapted from AGA-STORM 1.123-1 tools/agaboot/whdwrap.c.
- * Copyright (C) 2026 Astair86. SPDX-License-Identifier: GPL-2.0-only
- * FRF standalone lifecycle only; no upstream physical sandbox changes.
+/* FRF R157D: adapted directly from AGA-STORM 1.123-1 whdwrap.c.
+ * Original lifecycle and WB/Shell launch preserved; no agaboot/sandbox. */
+/*
+ * whdwrap - AGA-STORMova zamjena za WHDLoad, za installerov AmiKit izbor
+ * (agaboot WHDWRAP ga stavi na WHDLoadovo mjesto, a pravi se preimenuje u
+ * WHDLoad.real pokraj njega).
+ *
+ * Emulirani AGA chipset uključuje se za igru s `agaboot SANDBOX AUTO`,
+ * normalno iz S:WHDLoad-Startup (WHDLoadov ExecuteStartup). WHDLoad ne čeka
+ * tu naredbu - pokreće je u pozadini - i odmah provjeri slaveov chipset. Na
+ * AmiKitu (WHDLoad 19.1, Kickstart 3.2, Pi 3) naredba je kasnila sekundama,
+ * svaki put: WHDLoad bi već rekao "This game requires AGA chipset" i odradio
+ * svoje čišćenje prije nego se sandbox digao, a sandbox bi onda ostao
+ * uključen preko desktopa (2026-10-16). Ušao sam ručno u sandbox prije
+ * WHDLoada i ista igra je radila.
+ *
+ * Zato ovaj prvo ulazi u sandbox i čeka ga, pa pokreće pravi WHDLoad s točno
+ * istim argumentima - Shellovu argumentnu liniju kroz RunCommand, ikonin
+ * Workbench message kako bi ga i sam Workbench predao - i na kraju isključi
+ * sandbox kad WHDLoad završi, u slučaju da njegovo čišćenje nije. agaboot
+ * SANDBOX AUTO prosuđuje igru prema slaveovima u trenutnom direktoriju, pa
+ * se vrti u igrinu draweru.
+ *
+ * Copyright (C) 2026 Astair86. GPL-2.0-only, kao i ostatak AGA-STORMa.
  */
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -13,19 +34,15 @@
 #include <proto/dos.h>
 #include <proto/icon.h>
 #include <string.h>
-#include <stdio.h>
 #include "state_lifecycle.h"
 
 /* po ovome agaboot WHDWRAP razlikuje svoj stand-in od WHDLoada */
-static const char version[] __attribute__((used)) = "$VER: FRFWHDLoad 1.155.2 (29.11.2026) AGA-PISTORM stand-in for WHDLoad";
+static const char version[] __attribute__((used)) = "$VER: WHDLoad-AGA-FRF 1.157.4 (01.12.2026) AGA-PISTORM stand-in for WHDLoad";
 
 extern struct WBStartup *_WBenchMsg;
 struct Library *IconBase;
 
-#ifndef FRF_REAL
-#define FRF_REAL "C:WHDLoad.ori"
-#endif
-#define REAL FRF_REAL
+#define REAL     "C:WHDLoad.ori"
 #define STACK    16384                        /* najmanje: WHDLoad sam savjetuje 10 KB i više */
 
 /* WHDLoad.real mora biti pravi WHDLoad: zamjena bi se tamo startala zauvijek
@@ -49,7 +66,9 @@ static int real_is_us(void)
     return found;
 }
 
-static void step(const char *what){ (void)what; }
+/* Standalone native chipset stays active. No agaboot process or sandbox
+ * transition. Same synchronous launch/cleanup as the original wrapper. */
+static void step(const char *what){(void)what;}
 /* Shellova komandna linija: prva riječ imenuje slave; kad nosi path, igrin
    drawer je onaj koji ga drži */
 static BPTR slave_dir(const char *a)
@@ -61,7 +80,7 @@ static BPTR slave_dir(const char *a)
     if (*a == '"') { a++; while (*a && *a != '"' && n < 255) w[n++] = *a++; }
     else while (*a && *a != ' ' && *a != '\t' && *a != '\n' && n < 255) w[n++] = *a++;
     w[n] = 0;
-    if (!strchr(w, ':') && !strchr(w, '/')) return 0;
+    if(n<6 || stricmp(w+n-6,".slave"))return 0;
     BPTR l = Lock((STRPTR)w, ACCESS_READ);
     if (!l) return 0;
     BPTR p = ParentDir(l);
@@ -72,16 +91,16 @@ static BPTR slave_dir(const char *a)
 static int from_shell(void)
 {
     step("shell");
-    if (real_is_us()) { PutStr("WHDLoad: " REAL " is this stand-in - original WHDLoad required\n"); return 20; }
+    if (real_is_us()) { PutStr("WHDLoad: " REAL " is this stand-in - run the AGA-STORM installer again\n"); return 20; }
     BPTR seg = LoadSeg((STRPTR)REAL);
     if (!seg) {
-        PutStr("WHDLoad: " REAL " is missing - restore the original WHDLoad executable\n");
+        PutStr("WHDLoad: " REAL " is missing - run the AGA-STORM installer again\n");
         return 20;
     }
     STRPTR args = GetArgStr();
     BPTR dir = slave_dir((const char *)args), old = dir ? CurrentDir(dir) : 0;
     step("auto");
-    frf_states_entry();
+    if(dir)frf_states_entry();
     step("whdload");
     if (dir) CurrentDir(old);                 /* WHDLoad u Shellovom vlastitom: putanje njegovih argumenata su odande */
     struct Process *me = (struct Process *)FindTask(NULL);
@@ -94,7 +113,7 @@ static int from_shell(void)
     /* leave u igrinoj ladici, kao što je entry bio: save stateovi i
        screenshotovi idu u trenutnu (from_icon kaže više) */
     if (dir) old = CurrentDir(dir);
-    frf_states_leave();
+    if(dir)frf_states_leave();
     if (dir) UnLock(CurrentDir(old));
     step("off");
     return (int)rc;
@@ -123,6 +142,7 @@ static int from_icon(struct WBStartup *wbs)
     /* igrin drawer: projektov (ikona kojoj je tool WHDLoad) */
     BPTR old = CurrentDir(wa[n > 1 ? 1 : 0].wa_Lock);
     step("auto");
+    step("whdload");
     CurrentDir(old);
 
     struct MsgPort *reply = CreateMsgPort();
@@ -133,13 +153,14 @@ static int from_icon(struct WBStartup *wbs)
         size_t k = strlen((const char *)wa[i].wa_Name) + 1;
         args[i].wa_Lock = DupLock(wa[i].wa_Lock);
         args[i].wa_Name = AllocVec(k, MEMF_PUBLIC);
+        if (wa[i].wa_Lock && !args[i].wa_Lock) ok=0;
         if (args[i].wa_Name) CopyMem(wa[i].wa_Name, args[i].wa_Name, k);
         else ok = 0;
     }
     struct Process *p = NULL;
     if (ok) {
         old=CurrentDir(wa[n > 1 ? 1 : 0].wa_Lock);
-        frf_states_entry();
+        if(n>1 && wa[1].wa_Lock)frf_states_entry();
         CurrentDir(old);
         m->sm_Message.mn_Node.ln_Type = NT_MESSAGE;
         m->sm_Message.mn_ReplyPort = reply;
@@ -181,7 +202,7 @@ static int from_icon(struct WBStartup *wbs)
        koji čita igrinu ladicu, našao je slot prazan (A600, čisti 3.2,
        2026-11-24); WHDLoadov vlastiti cleanup radi u igrinoj */
     old = CurrentDir(wa[n > 1 ? 1 : 0].wa_Lock);
-    frf_states_leave();
+    if(n>1 && wa[1].wa_Lock)frf_states_leave();
     CurrentDir(old);
     step("off");
     return p ? 0 : 20;
