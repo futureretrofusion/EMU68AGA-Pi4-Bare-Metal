@@ -2687,7 +2687,7 @@ static void frf_osd_render(uint32_t *dst)
             {
                 int st=frf_snap_slot_status();
                 v=frf_snap_readiness(frf_snap_slot_count(),(unsigned)osd_slot,st);
-                if(!v)v=st==5?"LOADING":st<0&&frf_snap_detail()==6?"DISK MAP REFUSED":st==4?"LOADED":st<0&&frf_snap_detail()==11?"EJECT FLOPPY":st==-2?"GAME CHANGED":st==-6?(frf_snap_detail()==8?"USB STORAGE BUSY":frf_snap_detail()==12?"FLOPPY DMA BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
+                if(!v)v=st==5?"LOADING":st<0&&frf_snap_detail()==6?"DISK MAP REFUSED":st==4?"LOADED":st<0&&frf_snap_detail()==11?"EJECT FLOPPY":st<0&&frf_snap_detail()==13?"NEW GAME EMPTY":st==-2?"GAME CHANGED":st==-6?(frf_snap_detail()==8?"USB STORAGE BUSY":frf_snap_detail()==12?"FLOPPY DMA BUSY":frf_snap_detail()==9?"BLITTER BUSY":frf_snap_detail()==10?"CIA INPUT BUSY":frf_snap_detail()==2?"PC OUTSIDE":"RETRY EXPIRED"):st<0?"REFUSED":frf_snap_slot_used((unsigned)osd_slot-1)?"ENTER":"EMPTY";
             }
 #else
             v="DISABLED";

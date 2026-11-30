@@ -56,4 +56,5 @@ int main(void){
  assert(frf_snap_walk_headers(h,nh,rd,mapped,0,&cur));
  assert(!frf_snap_discover(&baseline,&cur,0,0,rd,mapped,0,game,&n,&sl,&ex,&total));
  puts("PASS R153A: private pool sizing, packed ExecBase/MemHeader read-only discovery, malformed lists and nested OS rejection, pre-game baseline to slave allocation and quit");
+ return 0;
 }

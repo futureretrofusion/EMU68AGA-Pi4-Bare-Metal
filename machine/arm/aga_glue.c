@@ -2468,9 +2468,27 @@ static int snap_slot_map(unsigned slot,size_t n)
     if(snap_auto_active())return slot<frf_snap_pool_count;
     return snap_map((uint32_t)(uintptr_t)snap_slot_ptr(slot),(uint32_t)n,0);
 }
+/* End one launch, NOT the private pool. Never restore an earlier game's
+ * session. Persistent per-game backing storage is a separate feature. */
+static void snap_auto_end_binding(void)
+{
+    snap_auto_bound=0;snap_auto_manifest_n=0;
+    snap_auto_slave=snap_auto_exp=0;
+    snap_game_count=0;snap_game_chip_bytes=0;
+    snap_imported=0;
+    __atomic_store_n(&snap_used,0,__ATOMIC_RELEASE);
+    snap_session++;
+    snap_why(0);
+    __atomic_store_n(&snap_status,1,__ATOMIC_RELEASE);
+    kprintf("[SNAP] previous game allocation gone; new launch session %u\n",snap_session);
+}
 static void snap_auto_sample(uint32_t pc)
 {
-    if(!snap_auto_active()||!frf_auto_sample_allowed(__atomic_load_n(&snap_auto_desktop,__ATOMIC_ACQUIRE),pc))return;
+    if(!snap_auto_active())return;
+    int desktop=frf_auto_sample_allowed(__atomic_load_n(&snap_auto_desktop,__ATOMIC_ACQUIRE),pc);
+    /* While bound, sample the checked Exec list even if HVS missed the
+       desktop. Do not learn new baseline outside an OS boundary. */
+    if(!desktop&&!snap_auto_bound)return;
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/10;
     uint32_t hdr[FRF_SNAP_HDR_MAX];size_t nh;
     if(!frf_auto_exec_headers(snap_read,0,hdr,&nh))return;
@@ -2479,24 +2497,13 @@ static void snap_auto_sample(uint32_t pc)
         return;
     }
     if(snap_auto_bound){
-        /* A temporary RTG/OS disk access is not necessarily a quit.
-           Require the previous slave allocation to be free or its
-           signature to have disappeared before discarding its slots. */
-        int ended=0;
-        for(size_t i=0;i<snap_current.n;i++)
-            if(snap_auto_slave>=snap_current.r[i].addr&&
-               (uint64_t)snap_auto_slave<frf_snap_end(snap_current.r[i])){ended=1;break;}
-        if(!ended){
-            uint32_t a,b,c;
-            if(!snap_read(snap_auto_slave,&a,0)||!snap_read(snap_auto_slave+4,&b,0)||
-               !snap_read(snap_auto_slave+8,&c,0))return;
-            ended=a!=0x70ff4e75u||b!=0x5748444cu||c!=0x4f414453u;
-        }
-        if(!ended)return;
-        snap_auto_bound=0;snap_auto_manifest_n=0;snap_auto_history_n=0;snap_auto_next=0;
-        __atomic_store_n(&snap_used,0,__ATOMIC_RELEASE);
-        snap_session++;
+        if(!frf_auto_binding_gone(&snap_current,snap_auto_manifest,
+            snap_auto_manifest_n,snap_auto_slave,snap_read,0))return;
+        snap_auto_end_binding();
+        /* Keep earliest pre-game baseline, even if the next game has
+           already started before the next desktop sample. */
     }
+    if(!desktop)return;
     int changed=nh!=snap_auto_nheaders;
     for(size_t i=0;i<nh&&!changed;i++)if(hdr[i]!=snap_auto_header[i])changed=1;
     if(changed){snap_auto_history_n=0;snap_auto_next=0;}
@@ -2517,18 +2524,24 @@ static void snap_auto_sample(uint32_t pc)
     }
     __atomic_store_n(&snap_status,1,__ATOMIC_RELEASE);
 }
-static int snap_auto_discover(size_t *ng,uint32_t *slave,uint32_t *exp,uint32_t *total)
+static int snap_auto_discover(size_t *ng,uint32_t *slave,uint32_t *exp,uint32_t *total,int allow_new)
 {
     if(!snap_auto_history_n||!snap_auto_nheaders)return 0;
     if(!frf_snap_walk_headers(snap_auto_header,snap_auto_nheaders,snap_read,snap_bounds,0,&snap_current))return 0;
     if(snap_auto_bound){
-        if(!frf_snap_discover(&snap_baseline,&snap_current,0,0,snap_read,snap_map,0,
-                              snap_game,ng,slave,exp,total))return 0;
-        if(*ng!=snap_auto_manifest_n||*slave!=snap_auto_slave||*exp!=snap_auto_exp)return 0;
-        for(size_t i=0;i<*ng;i++)
-            if(snap_game[i].addr!=snap_auto_manifest[i].addr||
-               snap_game[i].bytes!=snap_auto_manifest[i].bytes)return 0;
-        return 1;
+        /* SAVE can recover from a missed quit event; LOAD must never
+           rebind and apply the previous launch's state to a new game. */
+        int gone=frf_auto_binding_gone(&snap_current,snap_auto_manifest,
+            snap_auto_manifest_n,snap_auto_slave,snap_read,0);
+        if(gone){
+            snap_auto_end_binding();
+            if(!allow_new){snap_why(13);return 0;}
+        }else{
+            if(!frf_snap_discover(&snap_baseline,&snap_current,0,0,snap_read,snap_map,0,
+                                  snap_game,ng,slave,exp,total))return 0;
+            return *slave==snap_auto_slave&&*exp==snap_auto_exp&&
+                frf_auto_same_manifest(snap_game,*ng,snap_auto_manifest,snap_auto_manifest_n);
+        }
     }
     /* Prefer the earliest validated pre-game baseline. Later samples are
        fallback only when the earlier map no longer describes the game. */
@@ -2540,9 +2553,9 @@ static int snap_auto_discover(size_t *ng,uint32_t *slave,uint32_t *exp,uint32_t 
     }
     return 0;
 }
-static int snap_find_game(unsigned count,size_t *ng,uint32_t *slave,uint32_t *exp,uint32_t *total)
+static int snap_find_game(unsigned count,size_t *ng,uint32_t *slave,uint32_t *exp,uint32_t *total,int allow_new)
 {
-    if(snap_auto_active())return snap_auto_discover(ng,slave,exp,total);
+    if(snap_auto_active())return snap_auto_discover(ng,slave,exp,total,allow_new);
     struct frf_snap_range reserved={snap_slot_base,count*FRF_SLOT_BYTES};
     if(!frf_snap_walk_headers(snap_headers,snap_nheaders,snap_read,snap_bounds,0,&snap_current)||
        !frf_snap_discover(&snap_baseline,&snap_current,&reserved,1,snap_read,snap_map,0,
@@ -2608,7 +2621,7 @@ static int snap_save_slot(const void *ctx,size_t ctx_bytes,uint32_t pc,unsigned 
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
     size_t ng;uint32_t slave,exp,total;
-    if(!snap_find_game(count,&ng,&slave,&exp,&total)){snap_why(1);return -2;}
+    if(!snap_find_game(count,&ng,&slave,&exp,&total,1)){snap_why(1);return -2;}
     if(!snap_pc_ok(pc,ng)){snap_why(2);return -6;}
     snap_game_count=ng;
     snap_restore_mask=UINT64_MAX;
@@ -2684,7 +2697,7 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
     if(!snap_devices_ready()){snap_why(4);return -1;}
     snap_read_page=UINT32_MAX;snap_scan_calls=0;snap_scan_deadline=cntvct()+cntfrq()/2;
     size_t ng;uint32_t slave,exp,total;
-    if(!snap_find_game(count,&ng,&slave,&exp,&total)){snap_why(1);return -2;}
+    if(!snap_find_game(count,&ng,&slave,&exp,&total,0)){if(frf_snap_detail()!=13)snap_why(1);return -2;}
     if(!snap_pc_ok(pc,ng)){snap_why(2);return -6;}
     snap_game_count=ng;
     snap_restore_mask=UINT64_MAX;
