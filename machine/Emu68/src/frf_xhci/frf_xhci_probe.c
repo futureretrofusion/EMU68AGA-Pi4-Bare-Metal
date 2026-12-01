@@ -14,6 +14,10 @@
 #include "support_rpi.h"
 #include "frf_services.h"
 #include "frf_xhci_probe.h"
+#if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
+uint64_t frf_pcie_ticks[P_COUNT],frf_pcie_op_max[P_OP_COUNT];
+uint32_t frf_pcie_op_addr[P_OP_COUNT],frf_pcie_link_live;
+#endif
 
 #define PCIE_RGR1_SW_INIT_1             0x9210u
 #define PCIE_SW_INIT                    (1u << 1)
@@ -141,17 +145,21 @@ static uint64_t cells_be(const uint32_t *cells, uint32_t count)
 
 static uint32_t mmio_read32(uintptr_t base, uint32_t off)
 {
+    const uint64_t start=frf_usb_prof_now();
     volatile uint32_t *p=(volatile uint32_t *)(base+(uintptr_t)off);
     uint32_t v=LE32(*p);
     __asm__ volatile("dsb sy" ::: "memory");
+    frf_pcie_op(P_MMIO_R,off,start);
     return v;
 }
 
 static void mmio_write32(uintptr_t base, uint32_t off, uint32_t v)
 {
+    const uint64_t start=frf_usb_prof_now();
     volatile uint32_t *p=(volatile uint32_t *)(base+(uintptr_t)off);
     *p=LE32(v);
     __asm__ volatile("dsb sy" ::: "memory");
+    frf_pcie_op(P_MMIO_W,off,start);
 }
 
 static uint16_t mmio_read16_addr(uintptr_t a)
@@ -279,27 +287,36 @@ static uintptr_t cfg_addr(uintptr_t rc, unsigned bus, unsigned dev, unsigned fn,
 
 static uint32_t cfg_read32(uintptr_t rc,unsigned bus,unsigned dev,unsigned fn,unsigned off)
 {
+    const uint64_t start=frf_usb_prof_now();
     uintptr_t a=cfg_addr(rc,bus,dev,fn,off);
     uint32_t v=*(volatile uint32_t *)a;
     __asm__ volatile("dsb sy" ::: "memory");
+    frf_pcie_op(P_CFG_R32,(bus<<16)|off,start);
     return LE32(v);
 }
 
 static void cfg_write32(uintptr_t rc,unsigned bus,unsigned dev,unsigned fn,unsigned off,uint32_t v)
 {
+    const uint64_t start=frf_usb_prof_now();
     uintptr_t a=cfg_addr(rc,bus,dev,fn,off);
     *(volatile uint32_t *)a=LE32(v);
     __asm__ volatile("dsb sy" ::: "memory");
+    frf_pcie_op(P_CFG_W32,(bus<<16)|off,start);
 }
 
 static uint16_t cfg_read16(uintptr_t rc,unsigned bus,unsigned dev,unsigned fn,unsigned off)
 {
-    return mmio_read16_addr(cfg_addr(rc,bus,dev,fn,off));
+    const uint64_t start=frf_usb_prof_now();
+    uint16_t v=mmio_read16_addr(cfg_addr(rc,bus,dev,fn,off));
+    frf_pcie_op(P_CFG_R16,(bus<<16)|off,start);
+    return v;
 }
 
 static void cfg_write16(uintptr_t rc,unsigned bus,unsigned dev,unsigned fn,unsigned off,uint16_t v)
 {
+    const uint64_t start=frf_usb_prof_now();
     mmio_write16_addr(cfg_addr(rc,bus,dev,fn,off),v);
+    frf_pcie_op(P_CFG_W16,(bus<<16)|off,start);
 }
 
 static void set_outbound(uintptr_t rc, const struct pcie_window *w)
@@ -391,7 +408,12 @@ static int ensure_inbound_dma_on_live_link(uintptr_t rc,const struct pcie_window
 static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
                         const struct pcie_window *dma)
 {
-    if (!link_up(rc)) {
+    frf_pcie_mark(P_LINK_TEST);
+    const int was_live=link_up(rc);
+#if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
+    __atomic_store_n(&frf_pcie_link_live,was_live?1u:0u,__ATOMIC_RELEASE);
+#endif
+    if (!was_live) {
         uint32_t v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);
         mmio_write32(rc,PCIE_RGR1_SW_INIT_1,v|PCIE_SW_INIT|PCIE_PERST);
         delay_us_local(100);
@@ -436,6 +458,7 @@ static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
         set_outbound(rc,mem);
     }
 
+    frf_pcie_mark(P_LINK_READY);
     uint32_t status=mmio_read32(rc,PCIE_STATUS);
     if (!(status & PCIE_STATUS_RC)) return 0;
 
@@ -448,6 +471,7 @@ static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
 
     /* Fixed Pi4 topology: root bridge bus 0, VL805 downstream on bus 1. */
     cfg_write32(rc,0,0,0,PCI_BUS_NUMBERS,0x00010100u);
+    frf_pcie_mark(P_BRIDGE_DONE);
 
     /* A PCI-to-PCI bridge must forward this bus-1 MMIO range. The original
      * probe only assigned VL805 BAR0; it never configured the root's type-1
@@ -483,11 +507,13 @@ static int assign_vl805_bar(uintptr_t rc,const struct pcie_window *mem,
     kprintf("[VL805] PCI 01:00.0 id=%04x:%04x class=%06x\n",vendor,device,cls);
     if (vendor!=VIA_VENDOR || device!=VL805_DEVICE || cls!=XHCI_CLASS) return 0;
 
+    frf_pcie_mark(P_EP_ID);
     uint16_t original_cmd=cfg_read16(rc,1,0,0,PCI_COMMAND);
     /* R55: temporary all-ones BAR sizing with MEM/BM decoding DISABLED.
      * Preserve firmware command flags and restore on all error paths. */
     cfg_write16(rc,1,0,0,PCI_COMMAND,
                 (uint16_t)(original_cmd & ~(PCI_COMMAND_MEMORY|PCI_COMMAND_MASTER)));
+    frf_pcie_mark(P_EP_DISABLED);
     uint32_t save0=cfg_read32(rc,1,0,0,PCI_BAR0);
     uint32_t save1=cfg_read32(rc,1,0,0,PCI_BAR1);
     cfg_write32(rc,1,0,0,PCI_BAR0,0xffffffffu);
@@ -499,6 +525,7 @@ static int assign_vl805_bar(uintptr_t rc,const struct pcie_window *mem,
         uint32_t mask1=cfg_read32(rc,1,0,0,PCI_BAR1);
         mask |= (uint64_t)mask1<<32;
     }
+    frf_pcie_mark(P_BAR_SIZE);
     /* For a 32-bit BAR the complement must be performed in 32 bits.
      * The old 64-bit complement incorrectly invented a >4 GiB size. */
     uint64_t size=is64 ? ((~mask)+1u) :
@@ -521,10 +548,12 @@ static int assign_vl805_bar(uintptr_t rc,const struct pcie_window *mem,
     cfg_write32(rc,1,0,0,PCI_BAR0,(uint32_t)bar|(save0&0x0fu));
     if (is64) cfg_write32(rc,1,0,0,PCI_BAR1,(uint32_t)(bar>>32));
 
+    frf_pcie_mark(P_BAR_PROGRAM);
     uint16_t cmd=(uint16_t)(original_cmd|PCI_COMMAND_MEMORY|PCI_COMMAND_MASTER);
     cfg_write16(rc,1,0,0,PCI_COMMAND,cmd);
     frf_usb_endpoint_command=cfg_read16(rc,1,0,0,PCI_COMMAND);
     frf_usb_endpoint_bar=cfg_read32(rc,1,0,0,PCI_BAR0);
+    frf_pcie_mark(P_EP_ENABLE);
 
 
     uintptr_t virt=mem->virt+(uintptr_t)(bar-mem->bus);
@@ -567,6 +596,7 @@ const volatile struct FRFXHCIProbeInfo *frf_xhci_probe_info(void) { return &g_xh
 
 uint32_t frf_xhci_probe_run(void)
 {
+    frf_pcie_mark(P_ENTRY);
     reset_info(g_xhci.probes+1u);
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
     /* Read hardware revision from firmware-provided FDT, not from the
@@ -613,6 +643,7 @@ uint32_t frf_xhci_probe_run(void)
             (uint32_t)rc_bus,(uint32_t)rc,(uint32_t)rc_len,
             (uint32_t)mem.bus,(uint32_t)mem.size,(uint32_t)mem.virt,(uint32_t)dma.size);
 
+    frf_pcie_mark(P_DT);
     if (!root_prepare(rc,&mem,&dma)) {
         g_xhci.status=FRFXHCI_PROBE_BAD_ADDRESS; frf_pci_ro_probe_status=g_xhci.status;
         g_xhci.state=FRFS_USB_BACKEND_ERROR;
@@ -621,6 +652,7 @@ uint32_t frf_xhci_probe_run(void)
         return g_xhci.status;
     }
 
+    frf_pcie_mark(P_ROOT_DONE);
     uintptr_t xhci=0; uint32_t bytes=0,barbus=0;
     if (!assign_vl805_bar(rc,&mem,&xhci,&bytes,&barbus)) {
         g_xhci.status=FRFXHCI_PROBE_BAD_ADDRESS; frf_pci_ro_probe_status=g_xhci.status;
@@ -631,6 +663,7 @@ uint32_t frf_xhci_probe_run(void)
     /* Linux's rpi_firmware_init_vl805 checks PCI config 0x50 before
      * NOTIFY_XHCI_RESET: a non-zero firmware version means it is already
      * ready and an unconditional reset is harmful/unnecessary. */
+    frf_pcie_mark(P_DONE);
     frf_usb_prof_mark(U_PCIE);
     frf_usb_fw_before=cfg_read32(rc,1,0,0,VL805_PCI_FW_VERSION);
     frf_usb_reset_rc=0x7fffffffu; /* skipped */

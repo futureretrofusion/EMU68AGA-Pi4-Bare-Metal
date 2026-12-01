@@ -332,6 +332,36 @@ static void frf_post_dec_ms(int x,int y,unsigned v,uint16_t rgb)
     for(unsigned i=0;i<n;i++)frf_post_char(x+(int)i*8,y,b[n-1-i],rgb);
 }
 #include "../frf_xhci/frf_boot_profile.h"
+static void frf_post_pcie_timing(void)
+{
+    extern uint64_t frf_boot_ticks[9];
+    static const char *const names[P_COUNT]={"PROBE ENTRY","DT WINDOWS","LINK TEST","LINK / DMA READY","BRIDGE SETUP","ROOT DONE","EP ID / CLASS","EP MEM/BM OFF","BAR SIZE","BAR PROGRAM","EP MEM/BM ON","PCIE DONE"};
+    static const char *const ops[P_OP_COUNT]={"MMIO READ","MMIO WRITE","CFG32 READ","CFG32 WRITE","CFG16 READ","CFG16 WRITE"};
+    uint64_t hz,base;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    base=__atomic_load_n(&frf_boot_ticks[5],__ATOMIC_ACQUIRE);
+    if(!base||!hz||hz>=2000000000ull||fb_width<1180u||fb_height<660u)return;
+    const int x=350,y=18,w=358,h=410;
+    frf_post_box(x,y,w,h,0);
+    frf_post_box(x,y,w,2,0x07ffu);
+    frf_post_box(x,y+h-2,w,2,0x07ffu);
+    frf_post_text(x+8,y+6,"PCIE SINCE USB RELEASE (MS)",0x07ffu);
+    for(unsigned i=0;i<P_COUNT;i++){
+        uint64_t t=__atomic_load_n(&frf_pcie_ticks[i],__ATOMIC_ACQUIRE);
+        frf_post_text(x+8,y+26+(int)i*18,names[i],0xffffu);
+        if(t>=base)frf_post_dec_ms(x+192,y+26+(int)i*18,(unsigned)((t-base)*1000u/hz),0x07e0u);
+        else frf_post_text(x+192,y+26+(int)i*18,"--",0xffc0u);
+    }
+    frf_post_text(x+8,y+246,frf_pcie_link_live?"LINK ALREADY LIVE":"LINK RECOVERY",0xffc0u);
+    frf_post_text(x+8,y+266,"MAX ACCESS MS / REG HEX",0x07ffu);
+    for(unsigned i=0;i<P_OP_COUNT;i++){
+        uint64_t t=__atomic_load_n(&frf_pcie_op_max[i],__ATOMIC_ACQUIRE);
+        uint32_t reg=__atomic_load_n(&frf_pcie_op_addr[i],__ATOMIC_RELAXED);
+        frf_post_text(x+8,y+286+(int)i*18,ops[i],0xffffu);
+        frf_post_dec_ms(x+128,y+286+(int)i*18,(unsigned)(t*1000u/hz),0x07e0u);
+        frf_post_hex32(x+240,y+286+(int)i*18,reg,0x07e0u);
+    }
+}
 static void frf_post_usb_timing(void)
 {
     extern uint64_t frf_boot_ticks[9];
@@ -526,6 +556,7 @@ static void frf_post_draw(void)
 #endif
     frf_post_timing();
     frf_post_usb_timing();
+    frf_post_pcie_timing();
     if(frf_post_guest_ms){
         frf_post_text(x+12,y+600,"68K START MS (HEX):",white);
         frf_post_hex32(x+180,y+600,frf_post_guest_ms,green);
