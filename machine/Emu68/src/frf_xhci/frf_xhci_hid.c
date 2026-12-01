@@ -5,6 +5,10 @@
 #include "frf_native_usb_input.h"
 #include "frf_r23_keyboard_guard.h"
 #include "frf_timebase.h"
+#include "frf_boot_profile.h"
+#if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
+uint64_t frf_usb_prof_ticks[U_COUNT],frf_usb_prof_totals[U_TOTAL_COUNT];
+#endif
 extern void aga_virtual_mouse_update(int dx, int dy, unsigned buttons);
 extern volatile uint8_t frf_usb_host_start_allowed;
 extern volatile uint8_t frf_usb_boot_ready;
@@ -224,7 +228,9 @@ void frf_pi4_xhci_hid_main(void)
      * Start xHCI enumeration immediately after the real handoff.
      * The R125 bounded VL805 firmware/CNR and USB2 hub power-settle
      * requirements remain in the host/probe code and are NOT skipped. */
+    frf_usb_prof_mark(U_START);
     frf_timebase_calibrate();
+    frf_usb_prof_mark(U_CAL);
     frf_boot_stage(9);
     kprintf("[PI4-XHCI] CPU1 standalone HID start\n");
     /* R79: one bounded xHCI takeover per power cycle. The R76/R77 path
@@ -234,6 +240,7 @@ void frf_pi4_xhci_hid_main(void)
     __atomic_store_n(&frf_usb_r54_attempts,1u,__ATOMIC_RELEASE);
     frf_sdlog_xhci_stage=1u;
     int scanned=frf_xhci_host_hid_scan_cpu1();
+    frf_usb_prof_mark(U_SCAN);
     uint32_t count=scanned?frf_xhci_host_native_count():0u;
     unsigned keyboard=0u, mouse=0u, gamepad=0u;
     for(unsigned i=0;i<8u;i++)pad_ready[i]=0;
@@ -308,9 +315,11 @@ void frf_pi4_xhci_hid_main(void)
             if(frf_r153c_pad_init(i,iface,0))++gamepad;
         }
     }
+    frf_usb_prof_mark(U_HID);
 #if defined(FRF_PI4_USB_MASS_RO)
     frf_pi4_um_init();
 #endif
+    frf_usb_prof_mark(U_MSC);
 #if defined(FRF_PI4_USB_MASS_RO)
     kprintf("[R112-USB] HID interfaces=%u keyboard=%u mouse=%u gamepad=%u storage=%u\n",
             count,keyboard,mouse,gamepad,frf_pi4_um_capacity()?1u:0u);
@@ -332,6 +341,7 @@ void frf_pi4_xhci_hid_main(void)
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(stamp));
     __atomic_store_n(&frf_boot_ticks[6],stamp,__ATOMIC_RELEASE);
 #endif
+    frf_usb_prof_mark(U_READY);
     __atomic_store_n(&frf_usb_boot_ready,1u,__ATOMIC_RELEASE);
     __asm__ volatile("dmb ish; sev" ::: "memory");
 #if defined(FRF_PI4_USB_MASS_RO)

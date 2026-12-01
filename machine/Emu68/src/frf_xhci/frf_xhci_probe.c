@@ -1,3 +1,4 @@
+#include "frf_boot_profile.h"
 /* FRF Pi4 VL805 PCIe xHCI probe/bring-up V0.1
  *
  * Replaces the incorrect /scb/xhci probe for the Pi4 external USB-A ports.
@@ -630,6 +631,7 @@ uint32_t frf_xhci_probe_run(void)
     /* Linux's rpi_firmware_init_vl805 checks PCI config 0x50 before
      * NOTIFY_XHCI_RESET: a non-zero firmware version means it is already
      * ready and an unconditional reset is harmful/unnecessary. */
+    frf_usb_prof_mark(U_PCIE);
     frf_usb_fw_before=cfg_read32(rc,1,0,0,VL805_PCI_FW_VERSION);
     frf_usb_reset_rc=0x7fffffffu; /* skipped */
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
@@ -672,6 +674,7 @@ uint32_t frf_xhci_probe_run(void)
 #endif
     }
     frf_usb_fw_after=cfg_read32(rc,1,0,0,VL805_PCI_FW_VERSION);
+    frf_usb_prof_mark(U_FW);
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
     frf_r125_fw_phase=5u; /* FW polled, before xHCI caps */
 #endif
@@ -720,6 +723,7 @@ uint32_t frf_xhci_probe_run(void)
     g_xhci.portsc1=mmio_read32(xhci,caplen+XHCI_OP_PORTSC1);
     g_xhci.state=FRFS_USB_BACKEND_PROBED;
     g_xhci.status=FRFXHCI_PROBE_OK; frf_pci_ro_probe_status=g_xhci.status;
+    frf_usb_prof_mark(U_CAPS);
     frf_services_usb_backend_state(FRFS_USB_BACKEND_PROBED);
     __asm__ volatile("dsb sy" ::: "memory");
 

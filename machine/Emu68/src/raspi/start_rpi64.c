@@ -331,6 +331,44 @@ static void frf_post_dec_ms(int x,int y,unsigned v,uint16_t rgb)
     do { b[n++]=(char)('0'+v%10u); v/=10u; } while(v);
     for(unsigned i=0;i<n;i++)frf_post_char(x+(int)i*8,y,b[n-1-i],rgb);
 }
+#include "../frf_xhci/frf_boot_profile.h"
+static void frf_post_usb_timing(void)
+{
+    extern uint64_t frf_boot_ticks[9];
+    extern volatile uint32_t frf_r115_scan_budget_hit,frf_r115_scan_child_count;
+    static const char *const names[U_COUNT]={
+        "WORKER START","TIMER CAL","PCIE / BAR","VL805 FW","XHCI CAPS","CTRL / DMA",
+        "ROOT RESET","ROOT ADDRESS","ROOT CONFIG","HUB POWER","HUB STATUS",
+        "HUB SCAN DONE","HOST SCAN DONE","HID DONE","FINAL MSC DONE","USB READY"};
+    uint64_t hz,base;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    base=__atomic_load_n(&frf_boot_ticks[5],__ATOMIC_ACQUIRE);
+    if(!base||!hz||hz>=2000000000ull||fb_width<1000u||fb_height<720u)return;
+    const int x=18,y=270,w=312,h=432;
+    frf_post_box(x,y,w,h,0);
+    frf_post_box(x,y,w,2,0x07ffu);
+    frf_post_box(x,y+h-2,w,2,0x07ffu);
+    frf_post_text(x+8,y+6,"USB SINCE RELEASE (MS)",0x07ffu);
+    for(unsigned i=0;i<U_COUNT;i++){
+        uint64_t t=__atomic_load_n(&frf_usb_prof_ticks[i],__ATOMIC_ACQUIRE);
+        frf_post_text(x+8,y+26+(int)i*18,names[i],0xffffu);
+        if(t>=base)frf_post_dec_ms(x+176,y+26+(int)i*18,(unsigned)((t-base)*1000u/hz),0x07e0u);
+        else frf_post_text(x+176,y+26+(int)i*18,"--",0xffc0u);
+    }
+    frf_post_text(x+8,y+316,"SUBTIMES (OVERLAP)",0x07ffu);
+    frf_post_text(x+8,y+334,"INLINE MSC",0xffffu);
+    frf_post_dec_ms(x+176,y+334,(unsigned)(__atomic_load_n(&frf_usb_prof_totals[U_INLINE_MSC],__ATOMIC_ACQUIRE)*1000u/hz),0x07e0u);
+    frf_post_text(x+8,y+352,"EXT HUB SCAN",0xffffu);
+    frf_post_dec_ms(x+176,y+352,(unsigned)(__atomic_load_n(&frf_usb_prof_totals[U_EXT_HUB],__ATOMIC_ACQUIRE)*1000u/hz),0x07e0u);
+    for(unsigned j=0;j<4;j++){
+        int px=x+8+(j%2)*148,py=y+370+(j/2)*18;
+        frf_post_text(px,py,j==0?"P1":j==1?"P2":j==2?"P3":"P4",0xffffu);
+        frf_post_dec_ms(px+32,py,(unsigned)(__atomic_load_n(&frf_usb_prof_totals[U_PORT1+j],__ATOMIC_ACQUIRE)*1000u/hz),0x07e0u);
+    }
+    frf_post_text(x+8,y+406,frf_r115_scan_budget_hit?"12S BUDGET HIT":"12S BUDGET OK",frf_r115_scan_budget_hit?0xffc0u:0x07e0u);
+    frf_post_text(x+176,y+406,"PORTS",0xffffu);
+    frf_post_dec_ms(x+232,y+406,frf_r115_scan_child_count,0x07e0u);
+}
 static void frf_post_timing(void)
 {
     extern uint64_t frf_boot_ticks[9];
@@ -487,6 +525,7 @@ static void frf_post_draw(void)
     }
 #endif
     frf_post_timing();
+    frf_post_usb_timing();
     if(frf_post_guest_ms){
         frf_post_text(x+12,y+600,"68K START MS (HEX):",white);
         frf_post_hex32(x+180,y+600,frf_post_guest_ms,green);

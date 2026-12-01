@@ -34,6 +34,7 @@
 #include "mmu.h"
 #include "frf_services.h"
 #include "frf_xhci_probe.h"
+#include "frf_boot_profile.h"
 #include "frf_xhci_host.h"
 #include "frf_r129_wireless_policy.h"
 #include "frf_r153b_pad_wake.h"
@@ -3091,7 +3092,7 @@ static int r97_scan_hub(struct R97HubState *hub)
                 /* While the new disk endpoint is active, submit ONE
                  * guarded capacity probe. No other HID polls are running
                  * during cold enumeration. Restore hub EP0 afterwards. */
-                frf_pi4_um_probe_inline();
+                do { const uint64_t inline_start=frf_usb_prof_now(); frf_pi4_um_probe_inline(); frf_usb_prof_add(U_INLINE_MSC,inline_start); } while(0);
                 kprintf("[R111-MSC] ext hub port%u slot%u VID:PID=%04x:%04x RO\n",
                         port,g_frf_msc_slot,d->vid,d->pid);
                 r97_select_hub(hub);
@@ -3871,6 +3872,7 @@ static int hub_scan_children(void)
     frf_r84_hub_scan_step=3u;
     if (pwr_ms < 200U) pwr_ms=200U; /* bounded cold-attach USB2 power settle */
     hub_delay_ms(pwr_ms);
+    frf_usb_prof_mark(U_HUB_POWER);
 
     uint32_t port_speed[16];
     uint32_t port_connected[16];
@@ -3925,6 +3927,7 @@ static int hub_scan_children(void)
             kprintf("[FRFXHCI-HOST] HUB port=%u GET_STATUS FAILED\n", port);
         }
     }
+    frf_usb_prof_mark(U_HUB_STATUS);
     /* Snapshot now contains pre-reset connected/status state only.
        The child loop below serializes reset with address assignment. */
     /* Freeze coherent post-power state before reusing DMA/rings on children. */
@@ -3982,6 +3985,7 @@ static int hub_scan_children(void)
         frf_r115_scan_port=port;
         ++frf_r115_scan_child_count;
 #endif
+        FRF_USB_PROF_SCOPE(port<=4u?U_PORT1+port-1u:U_TOTAL_COUNT);
         if (!port_connected[port] && !port_status_failed[port])continue;
         struct FRFXHCIHubDeviceInfo *d=&g_hub_devices[g_hub_device_count];
         frf_zero_bytes(d,sizeof(*d));
@@ -4171,7 +4175,9 @@ static int hub_scan_children(void)
                 hub_disable_current_child();
             } else {
                 ++g_hub_device_count;
+                const uint64_t ext_start=frf_usb_prof_now();
                 (void)r97_scan_hub(next);
+                frf_usb_prof_add(U_EXT_HUB,ext_start);
                 g_slot_id=g_root_hub_slot;
                 g_port_speed=g_root_hub_speed;
                 g_ep0_mps=root_ep0_mps;
@@ -4220,7 +4226,7 @@ static int hub_scan_children(void)
                 ++g_r97_next_bank;
                 /* R115: register capacity before scanning more potentially
                  * unresponsive USB ports. One bounded BOT command only. */
-                frf_pi4_um_probe_inline();
+                do { const uint64_t inline_start=frf_usb_prof_now(); frf_pi4_um_probe_inline(); frf_usb_prof_add(U_INLINE_MSC,inline_start); } while(0);
                 kprintf("[R111-MSC] hub port%u slot%u VID:PID=%04x:%04x bulk %u/%u RO\n",
                         port,g_frf_msc_slot,d->vid,d->pid,ie,oe);
                 ++g_hub_device_count;
@@ -4717,6 +4723,7 @@ static int host_scan_cpu1(void)
         frf_services_usb_backend_state(FRFS_USB_BACKEND_ERROR);
         return 0;
     }
+    frf_usb_prof_mark(U_CTRL);
     frf_sdlog_xhci_stage = 20u;
     if (!port_reset()) {
         frf_sdlog_xhci_stage = 0x80000021u;
@@ -4731,6 +4738,7 @@ static int host_scan_cpu1(void)
         frf_services_usb_backend_state(FRFS_USB_BACKEND_ERROR);
         return 0;
     }
+    frf_usb_prof_mark(U_ROOT_RESET);
     frf_sdlog_xhci_stage = 30u;
     frf_usb_host_phase=0x20u;
     if (!address_device()) {
@@ -4740,6 +4748,7 @@ static int host_scan_cpu1(void)
         frf_services_usb_backend_state(FRFS_USB_BACKEND_ERROR);
         return 0;
     }
+    frf_usb_prof_mark(U_ROOT_ADDR);
     frf_sdlog_xhci_stage = 40u;
     frf_usb_host_phase=0x30u;
     if (!parse_and_configure()) {
@@ -4755,12 +4764,13 @@ static int host_scan_cpu1(void)
     if(g_host.msc_ready && g_r133_msc_count==0u) {
         (void)frf_r133_register_msc(g_host.interface_number,
                                    g_host.vid,g_host.pid);
-        frf_pi4_um_probe_inline();
+        do { const uint64_t inline_start=frf_usb_prof_now(); frf_pi4_um_probe_inline(); frf_usb_prof_add(U_INLINE_MSC,inline_start); } while(0);
     }
 #else
     if (g_host.msc_ready && !g_frf_msc_slot) g_frf_msc_slot=g_slot_id;
 #endif
 #endif
+    frf_usb_prof_mark(U_ROOT_CFG);
     frf_sdlog_xhci_stage = 50u;
     frf_usb_host_phase=0x40u;
     if ((g_host.device_class == USB_CLASS_HUB || g_host.interface_class == USB_CLASS_HUB) && !hub_scan_children()) {
@@ -4779,6 +4789,7 @@ static int host_scan_cpu1(void)
             frf_r112_msc_uasp,frf_r112_msc_config_errors,
             g_frf_msc_slot,g_native_count,g_hub_device_count);
 #endif
+    frf_usb_prof_mark(U_HUB_DONE);
     /* A non-storage HID/etc. device is still a successful enumeration. */
     if (g_host.msc_ready)
         (void)frf_usb_boot_cpu1_scan();
