@@ -54,12 +54,30 @@ static inline int frf_lay_build(struct frf_lay3 *l,uint32_t lo,uint32_t hi,
  }
  int top=l->free_above<l->free_below;
  l->win0=top?l->a0:lo;l->win1=top?hi:l->aend;
- for(size_t i=0;i<nb;i++){
-  uint32_t a=frf_lay_max(base[i].addr,l->win0),b=frf_lay_min((uint32_t)frf_snap_end(base[i]),l->win1);
-  if(a>=b)continue;
-  if(l->n==64)return 0;
-  l->s[l->n]=a;l->e[l->n++]=b;
+ /* AGA-STORM 1.123-1 snap_layout: keep the 64 chunks nearest
+  * the game, trim the outer edge, and refuse only if the game itself
+  * no longer fits. The free list is sorted across headers. */
+ if(top){
+  for(size_t i=0;i<nb;i++){
+   uint32_t a=frf_lay_max(base[i].addr,l->win0),b=frf_lay_min((uint32_t)frf_snap_end(base[i]),l->win1);
+   if(a>=b)continue;
+   if(l->n==FRF_LAY_MAX){l->win1=a;break;}
+   l->s[l->n]=a;l->e[l->n++]=b;
+  }
+ }else{
+  for(size_t i=nb;i>0;i--){
+   uint32_t a=frf_lay_max(base[i-1].addr,l->win0),b=frf_lay_min((uint32_t)frf_snap_end(base[i-1]),l->win1);
+   if(a>=b)continue;
+   if(l->n==FRF_LAY_MAX){l->win0=b;break;}
+   l->s[l->n]=a;l->e[l->n++]=b;
+  }
+  for(unsigned i=0;i<l->n/2;i++){
+   unsigned j=l->n-1-i;
+   uint32_t t=l->s[i];l->s[i]=l->s[j];l->s[j]=t;
+   t=l->e[i];l->e[i]=l->e[j];l->e[j]=t;
+  }
  }
+ if(l->win1<l->aend||l->win0>l->a0)return 0;
  l->magic=FRF_LAY_MAGIC;
  if(!frf_lay_valid(l)){l->magic=0;return 0;}
  return 1;

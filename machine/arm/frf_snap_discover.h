@@ -97,4 +97,20 @@ static inline int frf_snap_discover(const struct frf_snap_free *base,
     return frf_snap_ranges_validate(game,*ng,base->r,base->n,cur->r,cur->n,
            forbid,nx,*slave,*exp,map,u,total);
 }
+/* Reuse the original per-request preparation only while the allocation
+ * map and all block headers are unchanged. The caller has re-walked the
+ * checked Exec free lists; final slot/CPU/device validation still applies. */
+static inline int frf_snap_prepared_valid(const struct frf_snap_free *prior,
+ const struct frf_snap_free *cur,const struct frf_snap_range *game,size_t n,
+ uint32_t slave,uint32_t exp,frf_snap_read_fn rd,void *u){
+ if(!n||n>FRF_SNAP_RANGE_MAX||prior->n!=cur->n||cur->n>FRF_SNAP_FREE_MAX||!slave)return 0;
+ for(size_t i=0;i<cur->n;i++)if(prior->r[i].addr!=cur->r[i].addr||prior->r[i].bytes!=cur->r[i].bytes)return 0;
+ for(size_t i=0;i<n;i++){
+  uint32_t a,b;
+  if(!rd(game[i].addr,&a,u)||!rd(game[i].addr+4,&b,u)||a!=game[i].addr||b!=game[i].bytes)return 0;
+ }
+ uint32_t a,b,c,e;
+ return rd(slave,&a,u)&&rd(slave+4,&b,u)&&rd(slave+8,&c,u)&&rd(slave+32,&e,u)&&
+    a==0x70ff4e75u&&b==0x5748444cu&&c==0x4f414453u&&e==exp;
+}
 #endif
