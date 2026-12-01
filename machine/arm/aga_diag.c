@@ -132,6 +132,9 @@ static char *wl_x(char *o, uint64_t v)
 }
 void aga_diag_wedge(int where, unsigned core, unsigned owner, uintptr_t ra, uint32_t stuck_ms)
 {
+#ifdef FRF_RELEASE_QUIET
+    (void)where;(void)core;(void)owner;(void)ra;(void)stuck_ms;
+#else
     char line[224], *o = line;
     o = wl_s(o, "[AGA] Ctrl-Amiga-Amiga, the housekeeper stuck: core ");
     o = wl_u(o, core);
@@ -149,6 +152,7 @@ void aga_diag_wedge(int where, unsigned core, unsigned owner, uintptr_t ra, uint
     }
     *o = 0;
     aga_diag_log(line);
+#endif
 }
 
 /* ---- trap ring (AGA_DIAG only) ---------------------------------------------

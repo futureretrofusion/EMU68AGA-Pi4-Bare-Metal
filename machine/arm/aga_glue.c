@@ -2217,8 +2217,10 @@ void free(void *p)
 
 #ifdef FRF_SNAP_DEV_CAPTURE
 static unsigned frf_snap_gate,frf_snap_requested;
+#ifndef FRF_RELEASE_QUIET
 static uint32_t frf_snap_last_crc,frf_snap_last_bytes;
 static int frf_snap_last_status;
+#endif
 /* Protocol registration is CPU0-owned; core3 sees only atomics. */
 static uint32_t snap_latch,snap_slot_base,snap_slot_candidate,snap_headers[FRF_SNAP_HDR_MAX];
 static unsigned snap_nheaders,snap_candidate_n,snap_session;
@@ -2324,7 +2326,11 @@ static void snap_auto_frame_tick(void)
         if(frf_snap_pool_count)__atomic_store_n(&snap_auto_due,1,__ATOMIC_RELEASE);
     }
 }
-void frf_snap_request_capture(void){(void)snap_queue(1);}
+void frf_snap_request_capture(void){
+#ifndef FRF_RELEASE_QUIET
+    (void)snap_queue(1);
+#endif
+}
 unsigned frf_snap_take_request(void)
 {
     unsigned op=0;
@@ -2787,16 +2793,20 @@ static int snap_load_slot(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned slot)
     __atomic_store_n(&snap_restored,1,__ATOMIC_RELEASE);
     return 4;
 }
+#ifndef FRF_RELEASE_QUIET
 static uint32_t capture_hash(const uint8_t *p,size_t n)
 {
     uint32_t h=2166136261u;
     for(size_t i=0;i<n;i++)h=(h^p[i])*16777619u;
     return h;
 }
+#endif
 int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op)
 {
     /* Explicit opt-in same-session save/load; diagnostic op 1 is read-only. */
+#ifndef FRF_RELEASE_QUIET
     frf_snap_last_status=-1;
+#endif
     if(op==2){snap_prepare();return 0;}
     if(!ctx||!ctx_bytes||ctx_bytes>4096||!aga||!chip_va||!chip_size||
        chip_size>(2u<<20)||!aga_enabled||core_idle){
@@ -2837,6 +2847,9 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
         else aga_diag_log("[SNAP] refused save/load: unsafe or incompatible state");
         return status;
     }
+#ifdef FRF_RELEASE_QUIET
+    return 0; /* no diagnostic capture in release builds */
+#else
     size_t state_bytes=aga_state_size();
     size_t n=ctx_bytes+sizeof(struct frf_vcia_snapshot)+state_bytes+chip_size;
     uint8_t *buf=tlsf_malloc(tlsf,n);
@@ -2876,6 +2889,7 @@ int frf_snap_capture_dispatch(void *ctx,size_t ctx_bytes,uint32_t pc,unsigned op
     kprintf("[SNAPDEV] capture status=%d PC=%08x bytes=%u CRC=%08x\n",
         frf_snap_last_status,pc,frf_snap_last_bytes,frf_snap_last_crc);
     return frf_snap_last_status;
+#endif
 }
 #endif
 void aga_chipset_main(void)
