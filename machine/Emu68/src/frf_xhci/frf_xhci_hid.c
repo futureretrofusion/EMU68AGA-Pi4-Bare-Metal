@@ -326,6 +326,12 @@ void frf_pi4_xhci_hid_main(void)
 #else
     frf_post_usb_devices(keyboard,mouse,gamepad,0u);
 #endif
+#if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA)
+    extern uint64_t frf_boot_ticks[9];
+    uint64_t stamp;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(stamp));
+    __atomic_store_n(&frf_boot_ticks[6],stamp,__ATOMIC_RELEASE);
+#endif
     __atomic_store_n(&frf_usb_boot_ready,1u,__ATOMIC_RELEASE);
     __asm__ volatile("dmb ish; sev" ::: "memory");
 #if defined(FRF_PI4_USB_MASS_RO)

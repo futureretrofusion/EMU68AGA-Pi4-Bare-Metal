@@ -980,9 +980,21 @@ void parse_cmdline(const char *cmdline)
 #endif
 }
 
+#if defined(FRF_BOOT_POST) && defined(FRF_PI4_XHCI_HID) && defined(FRF_VIRTUAL_AGA)
+uint64_t frf_boot_ticks[9];
+static inline void frf_boot_mark(unsigned i)
+{
+    uint64_t t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    __atomic_store_n(&frf_boot_ticks[i],t,__ATOMIC_RELEASE);
+}
+#else
+#define frf_boot_mark(i) ((void)0)
+#endif
 extern void frf_boot_stage(unsigned stage);
 void boot(void *dtree)
 {
+    frf_boot_mark(0);
     uintptr_t kernel_top_virt = ((uintptr_t)boot + (KERNEL_SYS_PAGES << 21)) & ~((1 << 21)-1);
     uintptr_t pool_size = kernel_top_virt - (uintptr_t)&__bootstrap_end;
     uint64_t tmp;
@@ -1332,6 +1344,7 @@ void boot(void *dtree)
 
     /* Setup platform (peripherals etc) */
     platform_init();
+    frf_boot_mark(1);
 
 #if defined(PISTORM)
     const uint8_t pistorm_model = pistorm_get_model();
@@ -1686,6 +1699,7 @@ void boot(void *dtree)
             can result in funny Heisenbugs...
         */
         move_kernel(kernel_old_loc, kernel_new_loc);
+        frf_boot_mark(2);
 
         kprintf("[BOOT] Kernel moved, MMU tables updated\n");
 
@@ -1812,7 +1826,9 @@ void boot(void *dtree)
         kprintf("[BOOT] PMCNTENSET=%08x\n", tmp);
     }
 
+    frf_boot_mark(3);
     platform_post_init();
+    frf_boot_mark(4);
 
 #ifndef PISTORM_ANY_MODEL
     if (initramfs_loc != NULL && initramfs_size != 0)
@@ -2257,27 +2273,37 @@ void boot(void *dtree)
      * is preserved and no PCIe requests run during early firmware setup. */
     {
         extern volatile uint8_t frf_usb_host_start_allowed;
+        frf_boot_mark(5);
         __atomic_store_n(&frf_usb_host_start_allowed,1u,__ATOMIC_RELEASE);
         __asm__ volatile("dmb ish; sev" ::: "memory");
         kprintf("[R76] Pi4 USB worker released on CPU1; Amiga boot is non-blocking\n");
     }
 #endif
-    /* R158A: POST must not wait for all USB devices/LUNs.
-     * CPU1 continues its unchanged bounded discovery in parallel.
-     * Keep two seconds after releasing CPU1 for the first trial;
-     * finish POST before handing the display to the guest. */
+    /* R158B: restore R157E readiness gate for comparable timing
+     * and populated POST. Record each milestone without serial logging. */
 #if defined(FRF_BOOT_POST) && defined(FRF_PI4_XHCI_HID) && defined(FRF_VIRTUAL_AGA)
     {
+        extern volatile uint8_t frf_usb_boot_ready;
+        extern void frf_boot_post_devices(void);
         extern void frf_boot_post_finish(void);
-        uint64_t hz, begin, now;
+        uint64_t hz, begin, now, hold;
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
         __asm__ volatile("mrs %0, cntvct_el0" : "=r"(begin));
         if (hz && hz < 2000000000ull) {
             do {
                 __asm__ volatile("yield");
                 __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
-            } while ((now - begin) < hz * 2u);
+            } while (!__atomic_load_n(&frf_usb_boot_ready, __ATOMIC_ACQUIRE)
+                     && (now - begin) < hz * 14u);
+            frf_boot_mark(7);
+            frf_boot_post_devices();
+            __asm__ volatile("mrs %0, cntvct_el0" : "=r"(hold));
+            do {
+                __asm__ volatile("yield");
+                __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+            } while ((now - hold) < hz * 2u);
         }
+        frf_boot_mark(8);
         frf_boot_post_finish();
     }
 #endif

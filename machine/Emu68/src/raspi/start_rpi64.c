@@ -325,6 +325,32 @@ static void frf_post_hex32(int x,int y,uint32_t v,uint16_t rgb)
     for(unsigned i=0;i<8u;i++)
         frf_post_char(x+(int)i*8,y,hex[(v>>((7u-i)*4u))&15u],rgb);
 }
+static void frf_post_dec_ms(int x,int y,unsigned v,uint16_t rgb)
+{
+    char b[11]; unsigned n=0;
+    do { b[n++]=(char)('0'+v%10u); v/=10u; } while(v);
+    for(unsigned i=0;i<n;i++)frf_post_char(x+(int)i*8,y,b[n-1-i],rgb);
+}
+static void frf_post_timing(void)
+{
+    extern uint64_t frf_boot_ticks[9];
+    static const char *const names[]={"ARM ENTRY","MMU / PLATFORM","RAM / RELOCATION","CORES READY","SPLASH / PLATFORM","USB RELEASE","USB READY","POST GATE END","68K HANDOFF"};
+    uint64_t hz,base;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    base=__atomic_load_n(&frf_boot_ticks[0],__ATOMIC_ACQUIRE);
+    if(!base||!hz||hz>=2000000000ull||fb_width<1000u)return;
+    const int x=18,y=18,w=312,h=244;
+    frf_post_box(x,y,w,h,0);
+    frf_post_box(x,y,w,2,0x07ffu);
+    frf_post_box(x,y+h-2,w,2,0x07ffu);
+    frf_post_text(x+8,y+8,"ARM BOOT TIMING (MS)",0x07ffu);
+    for(unsigned i=0;i<9;i++){
+        uint64_t t=__atomic_load_n(&frf_boot_ticks[i],__ATOMIC_ACQUIRE);
+        frf_post_text(x+8,y+28+(int)i*22,names[i],0xffffu);
+        if(t>=base)frf_post_dec_ms(x+176,y+28+(int)i*22,(unsigned)((t-base)*1000u/hz),0x07e0u);
+        else frf_post_text(x+176,y+28+(int)i*22,"PENDING",0xffc0u);
+    }
+}
 static void frf_post_draw(void)
 {
     /* R130: preserve R126 fail-closed DMA audit, but add progress and
@@ -460,6 +486,7 @@ static void frf_post_draw(void)
         frf_post_count(x+204,y+587,frf_r55_dma_bad,alert);
     }
 #endif
+    frf_post_timing();
     if(frf_post_guest_ms){
         frf_post_text(x+12,y+600,"68K START MS (HEX):",white);
         frf_post_hex32(x+180,y+600,frf_post_guest_ms,green);
