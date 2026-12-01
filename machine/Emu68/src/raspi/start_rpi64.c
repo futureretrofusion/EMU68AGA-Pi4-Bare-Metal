@@ -280,6 +280,8 @@ extern volatile uint32_t frf_r127_legacy_report_rx;
 static volatile unsigned frf_post_stage = 0u;
 static volatile unsigned frf_post_active = 0u;
 static volatile unsigned char frf_post_lock = 0u;
+static uint64_t frf_post_begin;
+static unsigned frf_post_guest_ms;
 
 static void frf_post_box(int x,int y,int w,int h,uint16_t rgb)
 {
@@ -329,7 +331,7 @@ static void frf_post_draw(void)
      * receiver identities to the actual firmware boot POST. The AGA
      * renderer remains unchanged; this draws only to the boot framebuffer.
      * A received HID endpoint is CANDIDATE until descriptor accepted. */
-    if(!frf_post_active||!framebuffer||!pitch||fb_width<360u||
+    if(!__atomic_load_n(&frf_post_active,__ATOMIC_ACQUIRE)||!framebuffer||!pitch||fb_width<360u||
        fb_height<660u)return;
     const int w=320,h=620,x=(int)fb_width-w-18,y=18;
     const uint16_t white=0xffffu,cyan=0x07ffu,green=0x07e0u,
@@ -458,13 +460,32 @@ static void frf_post_draw(void)
         frf_post_count(x+204,y+587,frf_r55_dma_bad,alert);
     }
 #endif
+    if(frf_post_guest_ms){
+        frf_post_text(x+12,y+600,"68K START MS (HEX):",white);
+        frf_post_hex32(x+180,y+600,frf_post_guest_ms,green);
+    }
     __asm__ volatile("dsb ishst" ::: "memory");
 }
 void frf_boot_post_devices(void)
 {
-    if(!frf_post_active)return;
+    if(!__atomic_load_n(&frf_post_active,__ATOMIC_ACQUIRE))return;
     if(__atomic_test_and_set(&frf_post_lock,__ATOMIC_ACQUIRE))return;
     frf_post_draw();
+    __atomic_clear(&frf_post_lock,__ATOMIC_RELEASE);
+}
+/* A late CPU1 callback may have seen active before this call.
+ * It must recheck inside frf_post_draw while holding the same lock. */
+void frf_boot_post_finish(void)
+{
+    while(__atomic_test_and_set(&frf_post_lock,__ATOMIC_ACQUIRE))
+        __asm__ volatile("yield");
+    uint64_t hz,now;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+    if(hz && hz<2000000000ull && frf_post_begin)
+        frf_post_guest_ms=(unsigned)(((now-frf_post_begin)*1000u)/hz);
+    frf_post_draw();
+    __atomic_store_n(&frf_post_active,0u,__ATOMIC_RELEASE);
     __atomic_clear(&frf_post_lock,__ATOMIC_RELEASE);
 }
 static void frf_boot_post_stage(unsigned stage)
@@ -676,6 +697,7 @@ void display_logo()
     text_x = 0;
     text_y = 0;
 #if defined(AGA_PISTORM) && defined(FRF_BOOT_POST) && defined(FRF_PI4_XHCI_HID)
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(frf_post_begin));
     __atomic_store_n(&frf_post_active,1u,__ATOMIC_RELEASE);
     frf_boot_post_stage(1u);
 #endif
