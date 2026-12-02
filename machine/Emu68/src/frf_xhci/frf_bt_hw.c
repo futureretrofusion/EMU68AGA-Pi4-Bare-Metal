@@ -67,7 +67,7 @@ static void restore(void){
  wr(UART+CR,saved_uart[0]);
 }
 void frf_bt_hw_begin(void){
- if(frf_bt_hw_status!=FRF_BT_HW_OFF)return;
+ if(__atomic_load_n(&frf_bt_hw_status,__ATOMIC_ACQUIRE)!=FRF_BT_HW_OFF)return;
  if(!dt_ok()){set_status(FRF_BT_HW_DT_REFUSED);return;}
  /* Refuse any enabled UART, nonempty RX/TX or busy transmitter.
   * No serial or Bluetooth takeover from another owner. */
@@ -92,7 +92,7 @@ void frf_bt_hw_begin(void){
  set_status(FRF_BT_HW_ACTIVE);
 }
 void frf_bt_hw_poll(void){
- if(frf_bt_hw_status!=FRF_BT_HW_ACTIVE)return;
+ if(__atomic_load_n(&frf_bt_hw_status,__ATOMIC_ACQUIRE)!=FRF_BT_HW_ACTIVE)return;
  frf_bt_probe_poll(&probe,&io,now(),16);
  if(probe.stage<FRF_BT_PROBE_READY)return;
  frf_bt_hw_identity=((uint32_t)probe.manufacturer<<16)|((uint32_t)probe.hci_version<<8)|probe.lmp_version;

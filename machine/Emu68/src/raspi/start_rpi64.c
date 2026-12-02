@@ -589,10 +589,10 @@ static void frf_post_draw(void)
             frf_post_text(358,594,"BT PROBE:",cyan);
             frf_post_text(454,594,st<6?bt_names[st]:"UNKNOWN",st==2?green:yellow);
             frf_post_text(358,614,"ID / BUFFERS:",white);
-            frf_post_hex32(470,614,frf_bt_hw_identity,cyan);
-            frf_post_hex32(542,614,frf_bt_hw_buffers,cyan);
+            frf_post_hex32(470,614,st==2||st==5?frf_bt_hw_identity:0,cyan);
+            frf_post_hex32(542,614,st==2||st==5?frf_bt_hw_buffers:0,cyan);
             frf_post_text(358,634,"DETAIL:",white);
-            frf_post_hex32(470,634,frf_bt_hw_detail,cyan);
+            frf_post_hex32(470,634,st==2||st==5?frf_bt_hw_detail:0,cyan);
         }
     }
 #endif
