@@ -483,6 +483,14 @@ if(FRF_PI4_XHCI_HID)
     endif()
     target_include_directories(Emu68.elf PRIVATE ${CMAKE_SOURCE_DIR}/include/frf_xhci)
     target_compile_definitions(Emu68.elf PRIVATE FRF_PI4_XHCI_HID=1)
+    if(FRF_VIRTUAL_AGA)
+        target_sources(Emu68.elf PRIVATE ${CMAKE_SOURCE_DIR}/src/raspi/frf_pi4_splash.c)
+        set_source_files_properties(${CMAKE_SOURCE_DIR}/src/raspi/frf_pi4_splash.c PROPERTIES
+            COMPILE_DEFINITIONS "FRF_PI4_SPLASH_PATH=\"${CMAKE_SOURCE_DIR}/include/logo/frf_pi4_splash.rgb565\""
+            OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/include/logo/frf_pi4_splash.rgb565")
+        target_compile_definitions(Emu68.elf PRIVATE FRF_PI4_CIRCUIT_SPLASH=1)
+    endif()
+
     if(FRF_PI4_MOUSE_DIAG)
         target_compile_definitions(Emu68.elf PRIVATE FRF_PI4_USB_HUD=1 FRF_PI4_MOUSE_DIAG=1)
     endif()

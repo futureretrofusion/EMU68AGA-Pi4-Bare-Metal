@@ -24,6 +24,9 @@
 #include "RegisterAllocator.h"
 #include "version.h"
 #include "frf_pi4_post_versions.h"
+#ifdef FRF_PI4_CIRCUIT_SPLASH
+#include "frf_pi4_splash.h"
+#endif
 #include "logo/logo_emu68.h"
 #include "logo/logo_ppc.h"
 #include "logo/logo_pistorm.h"
@@ -695,6 +698,14 @@ void display_logo()
     init_display(sz, (void**)&framebuffer, &pitch);
     kprintf("[BOOT] Framebuffer @ %08x\n", framebuffer);
     fb = framebuffer;
+#ifdef FRF_PI4_CIRCUIT_SPLASH
+    if(frf_pi4_draw_splash(framebuffer,pitch,fb_width,fb_height)){
+        text_y=(fb_height-16-5)/16;
+        unsigned n=strlen("EMU68AGA BARE METAL, ")+strlen(&VERSION_STRING[6]);
+        text_x=fb_width/8>n+1?fb_width/8-n-1:0;
+        goto frf_splash_footer;
+    }
+#endif
 
     struct EmuLogo *emu68logo = rle_decode(logo_emu68, logo_emu68_len);
     uint8_t *data = emu68logo->el_Data;
@@ -810,6 +821,9 @@ void display_logo()
     draw_logo(pistormlogo, (sz.width - pistormlogo->el_Width) / 2, start_y);
     tlsf_free(tlsf, pistormlogo);
 #endif
+#endif
+#ifdef FRF_PI4_CIRCUIT_SPLASH
+frf_splash_footer:
 #endif
 #if defined(PISTORM_ANY_MODEL)
 #if defined(PISTORM)
