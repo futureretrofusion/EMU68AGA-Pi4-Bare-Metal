@@ -369,17 +369,19 @@ static void frf_post_pcie_timing(void)
         if(t>=base)frf_post_dec_ms(x+192,yy,(unsigned)((t-base)*1000u/hz),0x07e0u);
         else frf_post_text(x+192,yy,"--",0xffc0u);
     }
-    frf_post_text(x+8,y+466,"PRE-PERST DELTAS (US)",0x07ffu);
-    static const unsigned a[]={P_LINK_TEST,P_RESET_ASSERTED,P_RESET_WAIT_DONE,P_SERDES_WAKE,P_SERDES_WAIT_DONE};
-    static const unsigned z[]={P_RESET_ASSERTED,P_RESET_WAIT_DONE,P_SERDES_WAKE,P_SERDES_WAIT_DONE,P_PERST_RELEASE};
-    static const char *const labels[]={"ASSERT RESET","RESET WAIT","WAKE SERDES","SERDES WAIT","DMA / PERST"};
+    frf_post_text(x+8,y+466,"RESET TRACE US: ARM / BCM",0x07ffu);
+    static const char *const labels[]={"LINK READ","LINK FLAG","RST READ","RST WRITE","RST MARK"};
     for(unsigned i=0;i<5;i++){
-        uint64_t u=__atomic_load_n(&frf_pcie_ticks[a[i]],__ATOMIC_ACQUIRE);
-        uint64_t v=__atomic_load_n(&frf_pcie_ticks[z[i]],__ATOMIC_ACQUIRE);
+        uint64_t u=__atomic_load_n(&frf_pcie_trace_arm[i],__ATOMIC_ACQUIRE);
+        uint64_t v=__atomic_load_n(&frf_pcie_trace_arm[i+1],__ATOMIC_ACQUIRE);
         int yy=y+484+(int)i*16;
         frf_post_text(x+8,yy,labels[i],0xffffu);
-        if(u && v>=u)frf_post_dec_ms(x+192,yy,(unsigned)((v-u)*1000000ull/hz),0x07e0u);
-        else frf_post_text(x+192,yy,"--",0xffc0u);
+        if(u && v>=u){
+            uint32_t a=__atomic_load_n(&frf_pcie_trace_bcm[i],__ATOMIC_RELAXED);
+            uint32_t b=__atomic_load_n(&frf_pcie_trace_bcm[i+1],__ATOMIC_RELAXED);
+            frf_post_dec_ms(x+120,yy,(unsigned)((v-u)*1000000ull/hz),0x07e0u);
+            frf_post_dec_ms(x+240,yy,b-a,0x07e0u);
+        }else frf_post_text(x+120,yy,"--",0xffc0u);
     }
 }
 static void frf_post_usb_timing(void)

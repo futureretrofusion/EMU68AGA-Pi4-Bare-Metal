@@ -18,6 +18,19 @@
 #if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
 uint64_t frf_pcie_ticks[P_COUNT],frf_pcie_op_max[P_OP_COUNT];
 uint32_t frf_pcie_op_addr[P_OP_COUNT],frf_pcie_link_live;
+uint64_t frf_pcie_trace_arm[6];
+uint32_t frf_pcie_trace_bcm[6];
+static inline void pcie_trace(unsigned i)
+{
+    uint64_t t;
+    __asm__ volatile("dsb sy; isb; mrs %0, cntvct_el0; isb" : "=r"(t) :: "memory");
+    uint32_t u=LE32(*(volatile uint32_t *)(uintptr_t)0xf2003004u);
+    __asm__ volatile("dsb sy" ::: "memory");
+    __atomic_store_n(&frf_pcie_trace_bcm[i],u,__ATOMIC_RELAXED);
+    __atomic_store_n(&frf_pcie_trace_arm[i],t,__ATOMIC_RELEASE);
+}
+#else
+#define pcie_trace(i) ((void)0)
 #endif
 
 #define PCIE_RGR1_SW_INIT_1             0x9210u
@@ -420,15 +433,21 @@ static int ensure_inbound_dma_on_live_link(uintptr_t rc,const struct pcie_window
 static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
                         const struct pcie_window *dma)
 {
+    pcie_trace(0);
     frf_pcie_mark(P_LINK_TEST);
     const int was_live=link_up(rc);
+    pcie_trace(1);
 #if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
     __atomic_store_n(&frf_pcie_link_live,was_live?1u:0u,__ATOMIC_RELEASE);
 #endif
+    pcie_trace(2);
     if (!was_live) {
         uint32_t v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);
+        pcie_trace(3);
         mmio_write32(rc,PCIE_RGR1_SW_INIT_1,v|PCIE_SW_INIT|PCIE_PERST);
+        pcie_trace(4);
         frf_pcie_mark(P_RESET_ASSERTED);
+        pcie_trace(5);
         delay_us_local(100);
         frf_pcie_mark(P_RESET_WAIT_DONE);
         v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);

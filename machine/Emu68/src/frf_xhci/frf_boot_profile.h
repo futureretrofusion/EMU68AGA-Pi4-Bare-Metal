@@ -18,11 +18,13 @@ enum frf_usb_total_id {
 #if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
 extern uint64_t frf_pcie_ticks[P_COUNT],frf_pcie_op_max[P_OP_COUNT];
 extern uint32_t frf_pcie_op_addr[P_OP_COUNT],frf_pcie_link_live;
+extern uint64_t frf_pcie_trace_arm[6];
+extern uint32_t frf_pcie_trace_bcm[6];
 extern uint64_t frf_usb_prof_ticks[U_COUNT],frf_usb_prof_totals[U_TOTAL_COUNT];
 static inline uint64_t frf_usb_prof_now(void)
 {
     uint64_t t;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    __asm__ volatile("isb; mrs %0, cntvct_el0; isb" : "=r"(t) :: "memory");
     return t;
 }
 static inline void frf_pcie_mark(unsigned i)
