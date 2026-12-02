@@ -5,9 +5,9 @@
  * CPU1 only; fail closed if DT or UART ownership is not as expected. */
 #include "frf_bt_hw.h"
 #include "frf_bt_probe.h"
+#include <string.h>
 #include "support.h"
 #include "devicetree.h"
-#include <string.h>
 #define GPIO 0xf2200000ull
 #define UART 0xf2201000ull
 #define DR 0x00u
