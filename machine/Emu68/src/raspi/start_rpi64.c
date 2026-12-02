@@ -579,6 +579,23 @@ static void frf_post_draw(void)
     frf_post_timing();
     frf_post_usb_timing();
     frf_post_pcie_timing();
+#ifdef FRF_PI4_BT_PROBE
+    {
+        extern uint32_t frf_bt_hw_status,frf_bt_hw_identity,frf_bt_hw_buffers,frf_bt_hw_detail;
+        unsigned st=__atomic_load_n(&frf_bt_hw_status,__ATOMIC_ACQUIRE);
+        static const char *const bt_names[]={"NOT STARTED","PROBING","RADIO FOUND","DT REFUSED","UART BUSY","NO RESPONSE"};
+        if(fb_width>=1180u && fb_height>=660u){
+            frf_post_box(350,592,358,64,0);
+            frf_post_text(358,594,"BT PROBE:",cyan);
+            frf_post_text(454,594,st<6?bt_names[st]:"UNKNOWN",st==2?green:yellow);
+            frf_post_text(358,614,"ID / BUFFERS:",white);
+            frf_post_hex32(470,614,frf_bt_hw_identity,cyan);
+            frf_post_hex32(542,614,frf_bt_hw_buffers,cyan);
+            frf_post_text(358,634,"DETAIL:",white);
+            frf_post_hex32(470,634,frf_bt_hw_detail,cyan);
+        }
+    }
+#endif
     if(frf_post_guest_ms){
         frf_post_text(x+12,y+600,"68K START MS (HEX):",white);
         frf_post_hex32(x+180,y+600,frf_post_guest_ms,green);

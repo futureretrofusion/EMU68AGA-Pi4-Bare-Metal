@@ -429,6 +429,17 @@ if(FRF_PI4_USB_MASS_RW AND NOT FRF_PI4_USB_MASS_RO)
     message(FATAL_ERROR "Pi4 WRITE10 requires Pi4 USB mass transport")
 endif()
 option(FRF_PI4_XHCI_HID "Pi4 standalone VL805 xHCI native HID worker" OFF)
+option(FRF_PI4_BT_PROBE "Experimental Pi4 Bluetooth identification, no pairing" OFF)
+if(FRF_PI4_BT_PROBE)
+    if(NOT FRF_PI4_XHCI_HID OR NOT FRF_RELEASE_QUIET OR AGA_PI3)
+        message(FATAL_ERROR "Bluetooth probe requires quiet native Pi4 USB build")
+    endif()
+    target_sources(Emu68.elf PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_bt_hci.c
+        ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_bt_probe.c
+        ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_bt_hw.c)
+    target_compile_definitions(Emu68.elf PRIVATE FRF_PI4_BT_PROBE=1)
+endif()
 if(FRF_PI4_USB_MASS_RO AND (NOT FRF_PI4_XHCI_HID OR FRF_USB_HOST OR AGA_PI3))
     message(FATAL_ERROR "Pi4 R111 USB mass requires native Pi4 xHCI and forbids Pi3 DWC2")
 endif()

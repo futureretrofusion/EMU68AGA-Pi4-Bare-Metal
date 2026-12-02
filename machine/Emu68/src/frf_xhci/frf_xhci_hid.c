@@ -6,6 +6,9 @@
 #include "frf_r23_keyboard_guard.h"
 #include "frf_timebase.h"
 #include "frf_boot_profile.h"
+#ifdef FRF_PI4_BT_PROBE
+#include "frf_bt_hw.h"
+#endif
 #if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
 uint64_t frf_usb_prof_ticks[U_COUNT],frf_usb_prof_totals[U_TOTAL_COUNT];
 #endif
@@ -368,7 +371,13 @@ void frf_pi4_xhci_hid_main(void)
     if(log_hz<1000000u || log_hz>1000000000u)log_hz=54000000u;
     __asm__ volatile("mrs %0, cntpct_el0":"=r"(log_now));
     log_next=log_now+log_hz*5u;
+#ifdef FRF_PI4_BT_PROBE
+    frf_bt_hw_begin();
+#endif
     for(;;) {
+#ifdef FRF_PI4_BT_PROBE
+        frf_bt_hw_poll();
+#endif
 #if defined(FRF_PI4_USB_MASS_RO)
         frf_pi4_um_service();
         frf_pi4_um_retry(log_now,log_hz);
