@@ -85,11 +85,11 @@ void aud_reset(aga_t *a)
     aud_clock(a);
 }
 
-/* colour clocks per output sample, from the standard in force: NTSC's colour
-   clock is 0.92% faster, and the samples are made from emulated time */
+/* AGA-STORM 1.124: the reset crystal strap selects the sample clock;
+   BEAMCON0 changes frame geometry, not the physical crystal rate. */
 void aud_clock(aga_t *a)
 {
-    double cck_hz = a->ntsc ? 3579545.0 : 3546895.0;
+    double cck_hz = a->ntsc_strap ? 3579545.0 : 3546895.0;
     cck_per_sample = (int32_t)(cck_hz * 65536.0 / a->audio_rate);
 }
 

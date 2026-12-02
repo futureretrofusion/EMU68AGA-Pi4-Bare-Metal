@@ -2936,10 +2936,8 @@ void aga_chipset_main(void)
      * 27928 - an overrun of 257 samples every second. That is one ring restart
      * every 3.45 s, against the 3.55 s actually counted. Every correction in
      * aga_audio.c is compensating for this one line. */
-    /* ...and from the standard in force since then: a game started NTSC
-       ($5911 before the entry) or switched by BEAMCON0 runs at NTSC's colour
-       clock - its 60 Hz frame, and the samples made from emulated time - and
-       the loop re-reads it at every frame (paced_ntsc, where it presents). */
+    /* AGA-STORM 1.124: geometry may change through BEAMCON0, but
+       pacing follows the crystal selected at reset. */
     int paced_ntsc = aga_start_ntsc;
     uint64_t ticks_per_cck_fp = (freq << 32) / (paced_ntsc ? 3579545u : 3546895u);
     /* The pacing deadline: whole timer ticks, plus a 32-bit fraction.
@@ -3686,15 +3684,16 @@ void aga_chipset_main(void)
             {   /* what the core made of the frame - woven, PAL or NTSC - and
                    the pacing clock for the standard from now on */
                 int row = 0, woven = aga_frame_woven(aga, &row), ntsc = aga_is_ntsc(aga);
+                int ntsc_clock = aga_is_ntsc_clock(aga);
                 aga_video_set_frame(woven, row, ntsc);
                 int ax0, ax1, ay0, ay1;            /* and its display window, for Size Auto */
                 int aok = aga_last_frame_window(aga, &ax0, &ax1, &ay0, &ay1);
                 aga_video_auto_window(aok, ax0, ax1, ay0, ay1);
-                if (ntsc != paced_ntsc) {
-                    paced_ntsc = ntsc;
-                    ticks_per_cck_fp = (freq << 32) / (ntsc ? 3579545u : 3546895u);
+                if (ntsc_clock != paced_ntsc) {
+                    paced_ntsc = ntsc_clock;
+                    ticks_per_cck_fp = (freq << 32) / (ntsc_clock ? 3579545u : 3546895u);
                     ticks_per_cck = (ticks_per_cck_fp >> 32) ? (ticks_per_cck_fp >> 32) : 1;
-                    aga_diag_log(ntsc ? "[AGA] pacing: NTSC colour clock" : "[AGA] pacing: PAL colour clock");
+                    aga_diag_log(ntsc_clock ? "[AGA] pacing: NTSC colour clock" : "[AGA] pacing: PAL colour clock");
                 }
             }
             /* FRF V1.118 Copper handoff. P96/RTG ownership affects HDMI only;
