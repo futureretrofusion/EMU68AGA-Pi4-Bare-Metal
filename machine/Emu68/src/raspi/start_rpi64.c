@@ -459,7 +459,14 @@ static void frf_post_draw(void)
 #endif
     if(!__atomic_load_n(&frf_post_active,__ATOMIC_ACQUIRE)||!framebuffer||!pitch||
        fb_width<360u||fb_height<(unsigned)(h+36))return;
-    const int w=320,x=(int)fb_width-w-18,y=18;
+    const int w=320,x=(int)fb_width-w-18;
+#ifdef FRF_POST_EXTRA_DIAG
+    const int y=18;
+#else
+    /* Bottom-right anchor: keep the official title and subtitle clear,
+       and leave the existing version footer below the POST panel. */
+    const int y=(int)fb_height-h-32;
+#endif
     const uint16_t white=0xffffu,cyan=0x07ffu,green=0x07e0u,
                    yellow=0xffc0u,grey=0x8410u;
     frf_post_box(x,y,w,h,0x0000u);
