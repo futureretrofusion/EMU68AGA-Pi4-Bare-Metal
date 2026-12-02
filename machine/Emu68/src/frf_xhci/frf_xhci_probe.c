@@ -1,4 +1,5 @@
 #include "frf_boot_profile.h"
+#include "frf_timebase.h"
 /* FRF Pi4 VL805 PCIe xHCI probe/bring-up V0.1
  *
  * Replaces the incorrect /scb/xhci probe for the Pi4 external USB-A ports.
@@ -122,18 +123,25 @@ static volatile struct FRFXHCIProbeInfo g_xhci = {
     .status = FRFXHCI_PROBE_NOT_RUN
 };
 
-static inline uint64_t sys_us(void)
+/* R158E: use the architected counter rather than peripheral timer MMIO.
+ * R158D observed 10.9s in link recovery despite nominal 100-200ms waits.
+ * Preserve the original minimum reset/settling times and link validation.
+ * CNTFRQ is the same reference as the on-screen boot timing panel. */
+static uint64_t pcie_timer_hz;
+static inline uint64_t pcie_ticks(void)
 {
-    volatile struct { uint32_t lo, hi; } *clk = (volatile void *)0xf2003004;
-    uint32_t h1,h2,l;
-    do { h1=LE32(clk->hi); l=LE32(clk->lo); h2=LE32(clk->hi); } while (h1!=h2);
-    return ((uint64_t)h1 << 32) | l;
+    uint64_t t;
+    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(t));
+    return t;
 }
-
+static inline uint64_t pcie_us_ticks(uint32_t us)
+{
+    return (pcie_timer_hz*(uint64_t)us+999999u)/1000000u;
+}
 static void delay_us_local(uint32_t us)
 {
-    uint64_t end=sys_us()+us;
-    while ((int64_t)(sys_us()-end)<0) __asm__ volatile("yield");
+    const uint64_t begin=pcie_ticks(), ticks=pcie_us_ticks(us);
+    while(pcie_ticks()-begin<ticks) __asm__ volatile("yield");
 }
 
 static uint64_t cells_be(const uint32_t *cells, uint32_t count)
@@ -444,9 +452,12 @@ static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
 
         v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);
         mmio_write32(rc,PCIE_RGR1_SW_INIT_1,v & ~PCIE_PERST);
+        frf_pcie_mark(P_PERST_RELEASE);
         delay_us_local(100000);
-        uint64_t end=sys_us()+100000;
-        while (!link_up(rc) && (int64_t)(sys_us()-end)<0) {
+        frf_pcie_mark(P_SETTLE_DONE);
+        const uint64_t poll_start=pcie_ticks();
+        const uint64_t poll_ticks=pcie_us_ticks(100000u);
+        while (!link_up(rc) && pcie_ticks()-poll_start<poll_ticks) {
             delay_us_local(5000);
         }
         if (!link_up(rc)) return 0;
@@ -598,6 +609,13 @@ uint32_t frf_xhci_probe_run(void)
 {
     frf_pcie_mark(P_ENTRY);
     reset_info(g_xhci.probes+1u);
+    pcie_timer_hz=frf_timebase_reg_hz();
+    if(pcie_timer_hz<1000000u || pcie_timer_hz>1000000000u) {
+        g_xhci.status=FRFXHCI_PROBE_BAD_ADDRESS;
+        frf_pci_ro_probe_status=g_xhci.status;
+        g_xhci.state=FRFS_USB_BACKEND_ERROR;
+        return g_xhci.status;
+    }
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
     /* Read hardware revision from firmware-provided FDT, not from the
      * shared VideoCore mailbox on USB CPU1. This is diagnostic only. */
@@ -673,12 +691,12 @@ uint32_t frf_xhci_probe_run(void)
     if (frf_usb_fw_before==0u) {
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
         frf_r125_fw_phase=3u; /* firmware version zero -> notify once */
-        const uint64_t t_notify=sys_us();
+        const uint64_t t_notify=pcie_ticks();
 #endif
         int fw=frf_notify_xhci_reset(0x00100000u);
         frf_usb_reset_rc=(uint32_t)fw;
 #if defined(FRF_PI4_SAFE_VL805_NOTIFY)
-        frf_r125_fw_notify_ms=(uint32_t)((sys_us()-t_notify)/1000u);
+        frf_r125_fw_notify_ms=(uint32_t)((pcie_ticks()-t_notify)*1000u/pcie_timer_hz);
         frf_r125_fw_phase=4u;
 #endif
         delay_us_local(1000);
