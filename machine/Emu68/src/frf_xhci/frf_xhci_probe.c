@@ -136,7 +136,11 @@ static inline uint64_t pcie_ticks(void)
 }
 static inline uint64_t pcie_us_ticks(uint32_t us)
 {
-    return (pcie_timer_hz*(uint64_t)us+999999u)/1000000u;
+    const uint64_t n=pcie_timer_hz*(uint64_t)us+999999u;
+    const uint64_t d=1000000u;
+    uint64_t q;
+    __asm__ volatile("udiv %0, %1, %2" : "=r"(q) : "r"(n), "r"(d));
+    return q;
 }
 static void delay_us_local(uint32_t us)
 {
@@ -424,12 +428,16 @@ static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
     if (!was_live) {
         uint32_t v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);
         mmio_write32(rc,PCIE_RGR1_SW_INIT_1,v|PCIE_SW_INIT|PCIE_PERST);
+        frf_pcie_mark(P_RESET_ASSERTED);
         delay_us_local(100);
+        frf_pcie_mark(P_RESET_WAIT_DONE);
         v=mmio_read32(rc,PCIE_RGR1_SW_INIT_1);
         mmio_write32(rc,PCIE_RGR1_SW_INIT_1,v & ~PCIE_SW_INIT);
         v=mmio_read32(rc,PCIE_MISC_HARD_DEBUG);
         mmio_write32(rc,PCIE_MISC_HARD_DEBUG,v & ~PCIE_SERDES_IDDQ);
+        frf_pcie_mark(P_SERDES_WAKE);
         delay_us_local(100);
+        frf_pcie_mark(P_SERDES_WAIT_DONE);
 
         uint64_t inbound=round_pow2(dma->size);
         uint32_t code=ibar_size_code(inbound);

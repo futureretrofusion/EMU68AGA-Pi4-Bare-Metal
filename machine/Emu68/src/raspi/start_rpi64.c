@@ -341,7 +341,7 @@ static void frf_post_pcie_timing(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
     base=__atomic_load_n(&frf_boot_ticks[5],__ATOMIC_ACQUIRE);
     if(!base||!hz||hz>=2000000000ull||fb_width<1180u||fb_height<660u)return;
-    const int x=350,y=18,w=358,h=480;
+    const int x=350,y=18,w=358,h=568;
     frf_post_box(x,y,w,h,0);
     frf_post_box(x,y,w,2,0x07ffu);
     frf_post_box(x,y+h-2,w,2,0x07ffu);
@@ -367,6 +367,18 @@ static void frf_post_pcie_timing(void)
         int yy=y+424+(int)(i-P_PERST_RELEASE)*18;
         frf_post_text(x+8,yy,i==P_PERST_RELEASE?"PERST RELEASE":"SETTLE DONE",0xffffu);
         if(t>=base)frf_post_dec_ms(x+192,yy,(unsigned)((t-base)*1000u/hz),0x07e0u);
+        else frf_post_text(x+192,yy,"--",0xffc0u);
+    }
+    frf_post_text(x+8,y+466,"PRE-PERST DELTAS (US)",0x07ffu);
+    static const unsigned a[]={P_LINK_TEST,P_RESET_ASSERTED,P_RESET_WAIT_DONE,P_SERDES_WAKE,P_SERDES_WAIT_DONE};
+    static const unsigned z[]={P_RESET_ASSERTED,P_RESET_WAIT_DONE,P_SERDES_WAKE,P_SERDES_WAIT_DONE,P_PERST_RELEASE};
+    static const char *const labels[]={"ASSERT RESET","RESET WAIT","WAKE SERDES","SERDES WAIT","DMA / PERST"};
+    for(unsigned i=0;i<5;i++){
+        uint64_t u=__atomic_load_n(&frf_pcie_ticks[a[i]],__ATOMIC_ACQUIRE);
+        uint64_t v=__atomic_load_n(&frf_pcie_ticks[z[i]],__ATOMIC_ACQUIRE);
+        int yy=y+484+(int)i*16;
+        frf_post_text(x+8,yy,labels[i],0xffffu);
+        if(u && v>=u)frf_post_dec_ms(x+192,yy,(unsigned)((v-u)*1000000ull/hz),0x07e0u);
         else frf_post_text(x+192,yy,"--",0xffc0u);
     }
 }
