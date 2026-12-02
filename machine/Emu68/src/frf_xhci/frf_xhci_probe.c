@@ -431,11 +431,14 @@ static int ensure_inbound_dma_on_live_link(uintptr_t rc,const struct pcie_window
 }
 
 static int root_prepare(uintptr_t rc, const struct pcie_window *mem,
-                        const struct pcie_window *dma)
+                        const struct pcie_window *dma, int prior_probe_ok)
 {
     pcie_trace(0);
     frf_pcie_mark(P_LINK_TEST);
-    const int was_live=link_up(rc);
+    /* R158H: a cold BCM2711 status read can stall the bus for 10.8s.
+     * Establish reset/PHY/bridge state before touching PCIE_STATUS.
+     * Only a previously successful probe may attempt live-link reuse. */
+    const int was_live=prior_probe_ok && link_up(rc);
     pcie_trace(1);
 #if defined(FRF_BOOT_POST) && defined(FRF_VIRTUAL_AGA) && defined(FRF_PI4_XHCI_HID)
     __atomic_store_n(&frf_pcie_link_live,was_live?1u:0u,__ATOMIC_RELEASE);
@@ -635,6 +638,7 @@ const volatile struct FRFXHCIProbeInfo *frf_xhci_probe_info(void) { return &g_xh
 uint32_t frf_xhci_probe_run(void)
 {
     frf_pcie_mark(P_ENTRY);
+    const int prior_probe_ok=(g_xhci.status==FRFXHCI_PROBE_OK && g_xhci.probes!=0u);
     reset_info(g_xhci.probes+1u);
     pcie_timer_hz=frf_timebase_reg_hz();
     if(pcie_timer_hz<1000000u || pcie_timer_hz>1000000000u) {
@@ -689,7 +693,7 @@ uint32_t frf_xhci_probe_run(void)
             (uint32_t)mem.bus,(uint32_t)mem.size,(uint32_t)mem.virt,(uint32_t)dma.size);
 
     frf_pcie_mark(P_DT);
-    if (!root_prepare(rc,&mem,&dma)) {
+    if (!root_prepare(rc,&mem,&dma,prior_probe_ok)) {
         g_xhci.status=FRFXHCI_PROBE_BAD_ADDRESS; frf_pci_ro_probe_status=g_xhci.status;
         g_xhci.state=FRFS_USB_BACKEND_ERROR;
         kprintf("[VL805] root complex/link bring-up failed status=%08x rev=%08x\n",

@@ -370,7 +370,7 @@ static void frf_post_pcie_timing(void)
         else frf_post_text(x+192,yy,"--",0xffc0u);
     }
     frf_post_text(x+8,y+466,"RESET TRACE US: ARM / BCM",0x07ffu);
-    static const char *const labels[]={"LINK READ","LINK FLAG","RST READ","RST WRITE","RST MARK"};
+    static const char *const labels[]={"PRECHECK","LINK FLAG","RST READ","RST WRITE","RST MARK"};
     for(unsigned i=0;i<5;i++){
         uint64_t u=__atomic_load_n(&frf_pcie_trace_arm[i],__ATOMIC_ACQUIRE);
         uint64_t v=__atomic_load_n(&frf_pcie_trace_arm[i+1],__ATOMIC_ACQUIRE);
