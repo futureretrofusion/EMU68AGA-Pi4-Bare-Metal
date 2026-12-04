@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * R133 experimental Pi4 multi-BOT, multi-LUN, virtual FRUM v1 + v2.
- * ARM CPU1 exclusively owns the VL805 xHCI. No hotplug and no auto format.
- * Multi-device access is read-only except USB unit0, which is writable
- * ONLY after safely scanning its first 16 blocks for an Amiga RDB header.
+ * Pi4 multi-BOT / multi-LUN, virtual FRUM v1+v2.
+ * ARM CPU1 exclusively owns VL805 xHCI. No format or automatic media write.
+ * FAT32 USB unit0 and positively identified Amiga RDB units have independent
+ * write permissions; one feature must never disable the other (R161).
  */
 #include <stdint.h>
 #include <support.h>
@@ -117,24 +117,26 @@ static void detect_rdb(uint32_t i){
         }
     }
 #if defined(FRF_PI4_USB_MASS_RW)
-    /* R142: explicit, opt-in experimental RDB writes. No implicit
-     * change to the normal read-only R141 release. A unit may be
-     * write-enabled only after its own RDB was read successfully and
-     * matched an RDSK signature, and capacity is known. Never allow
-     * writes to other logical units or an unscanned reader slot.
-     * The existing guest v0.8 checks this per-unit flag before every
-     * TD32/TD64/SCSI WRITE request. */
-#if defined(FRF_PI4_RDB_WRITE_EXPERIMENTAL)
-    if((u->flags&FRF_UM_UNIT_RDB) && u->scan_done &&
-       u->cap>16u && !u->dead){
+    /* R161: restore the historical writable USB0 FAT32/normal media path.
+     * The R142 RDB experiment accidentally made this an #else, so enabling
+     * safe RDB writes *disabled* ordinary USB FAT32 writes. Keep the legacy
+     * policy confined to physical unit0, never a secondary unscanned LUN.
+     * This decision is per-media and only after the READ10 detection scan. */
+    if(i==0u && u->scan_done && u->cap && !u->dead &&
+       !(u->flags&FRF_UM_UNIT_RDB)) {
         u->flags|=FRF_UM_UNIT_WRITE;
-        kprintf("[R142-MSC] EXPERIMENTAL RDB RW physical unit%u host%u LUN%u capacity%u\\n",
+        kprintf("[R161-MSC] USB0 FAT/normal RW enabled host%u LUN%u capacity%u\n",
+                u->host,u->lun,u->cap);
+    }
+#if defined(FRF_PI4_RDB_WRITE_EXPERIMENTAL)
+    /* Independently enable only RDSK-verified RDB media. The option never
+     * changes USB0 FAT32 policy. Other non-RDB LUNs remain read-only. */
+    if((u->flags&FRF_UM_UNIT_RDB) && u->scan_done &&
+       u->cap>16u && !u->dead) {
+        u->flags|=FRF_UM_UNIT_WRITE;
+        kprintf("[R161-MSC] RDB RW physical unit%u host%u LUN%u capacity%u\n",
                 i,u->host,u->lun,u->cap);
     }
-#else
-    /* Preserve historical v0.5 FAT32 unit0 write support only. */
-    if(i==0u && !(u->flags&FRF_UM_UNIT_RDB))
-        u->flags|=FRF_UM_UNIT_WRITE;
 #endif
 #endif
 }
@@ -268,8 +270,14 @@ void frf_pi4_um_service(void){
     struct frf_um_extension *e=extension(s);
     uint32_t cap=used_units?units[0].cap:0u;
     s->reserved[0]=frf_xhci_host_msc_slot_at(0u);
-    s->reserved[1]=(used_units&&(units[0].flags&FRF_UM_UNIT_WRITE))?
-        0x50493457u:0x50493452u; /* PI4W or PI4R for legacy v0.5 */
+    /* The v0.8 guest may remap logical USB0 to an RDB on physical unit1.
+     * Do not announce PI4R merely because physical unit0 is an empty
+     * reader slot. Per-unit flags still arbitrate actual writes. */
+    uint32_t any_writable=0u;
+    for(uint32_t i=0u;i<used_units;i++)
+        if(units[i].cap && !units[i].dead &&
+           (units[i].flags&FRF_UM_UNIT_WRITE))any_writable=1u;
+    s->reserved[1]=any_writable?0x50493457u:0x50493452u; /* PI4W / PI4R */
     if(s->capacity!=cap||s->present!=(cap?1u:0u)){
         s->capacity=cap;s->present=cap?1u:0u;
         ++s->media_change;
