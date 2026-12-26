@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/EMU68AGA_Pi4_README_Banner.svg" alt="EMU68AGA Baremetal Pi4 splash banner" width="100%">
+</p>
+
 # EMU68AGA Bare Metal — Raspberry Pi 4
 
 **Future Retro Fusion | Independent Raspberry Pi 4 development project**
