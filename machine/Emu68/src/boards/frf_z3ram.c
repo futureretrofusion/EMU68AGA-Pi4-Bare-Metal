@@ -10,11 +10,16 @@
 #define FRF_Z3RAM_BYTES (128u * 1024u * 1024u)
 
 uintptr_t frf_z3ram_phys = 0;
+/* Save state slots: taken off the end of RAM by mmu.c, never shown to the 68k */
+uintptr_t frf_snap_pool_phys = 0;
+uint32_t frf_snap_pool_slots = 0;
+uint32_t frf_snap_slot_bytes = 0;
+/* The settings menu's picture, two buffers (aga_hvs.c), also mmu.c's */
+uintptr_t frf_menu_phys = 0;
+uint32_t frf_menu_bytes = 0;
+uint32_t frf_z3ram_guest_base;
 uint32_t  frf_z3ram_size = FRF_Z3RAM_BYTES;
 
-#ifndef FRF_PI4_R75_NO_Z3_RAM
-/* Original Pi3 RAM board is disabled for this Pi4 parity experiment
- * because it collided at $40000000 with Emu68's ROM on R69/R70. */
 /* Standard nibble-wired Autoconfig representation.
    Logical configuration:
       A3 11 B0 00 6D 73 00 00 00 01 00 00 00 00 00 00
@@ -51,6 +56,7 @@ static void frf_z3ram_map(struct ExpansionBoard *board)
     mmu_map(frf_z3ram_phys, board->map_base, frf_z3ram_size,
             MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
     __asm__ volatile("dsb ish; isb" ::: "memory");
+    frf_z3ram_guest_base=board->map_base;
 }
 
 static struct ExpansionBoard frf_z3_board = {
@@ -63,4 +69,3 @@ static struct ExpansionBoard frf_z3_board = {
 };
 
 static void * __attribute__((used, section(".boards.z3"))) frf_z3_board_ref = &frf_z3_board;
-#endif /* FRF_PI4_R75_NO_Z3_RAM */

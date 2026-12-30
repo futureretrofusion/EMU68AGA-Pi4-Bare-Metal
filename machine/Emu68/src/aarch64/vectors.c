@@ -7,17 +7,118 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "globals.h"
 #include <stdint.h>
-#if defined(FRF_VIRTUAL_AGA) && !defined(FRF_USB_HOST) && !defined(FRF_PI4_XHCI_HID)
-/* R75 Pi4 parity test: original Pi3 CIA input code queries whether USB is
- * enumerating. When the USB host is deliberately not linked, the only
- * truthful answer is inactive. This is a link-only compatibility shim. */
-int frf_usb_early_startup_active(void);
-int frf_usb_early_startup_active(void) { return 0; }
-#endif
-
+#include "frf_osd_hotkey_latch.h"
+#include "frf_vc4_storm125_focus_notice.h"
 #ifdef AGA_PISTORM
 #include "aga_glue.h"
+#ifdef FRF_SNAP_DEV_CAPTURE
+#include "frf_snap_dispatch.h"
+#include "frf_snap_status.h"
+static unsigned frf_snap_query;
+#endif
+#ifdef FRF_VIRTUAL_AGA
+void aga_hdmi_monitor_nibble(int d);
+void aga_hdmi_monitor(int on);
+void aga_hdmi_fx_value(int v);
+void aga_hdmi_fx_param(int k);
+void aga_hdmi_voice_param(int k);
+
+#include "frf_kick.h"
+#include "frf_usb_owner.h"
+extern volatile int frf_usb_listen, frf_listen_held;
+extern volatile uint32_t frf_listen_ms, frf_listen_keys, frf_lend_count[4];
+static uint32_t frf_ms(void)                     /* as tusb_time_millis_api() */
+{
+    uint64_t t, f; __asm__ volatile("mrs %0, CNTVCT_EL0; mrs %1, CNTFRQ_EL0" : "=r"(t), "=r"(f));
+    return (uint32_t)(t / (f / 1000u));
+}
+/* amiga/usbkeys: the keys and the mouse of the ROM's USB stack, before AmigaOS gets to see them */
+static void frf_usbkeys(uint32_t v)
+{
+    extern void aga_osd_shortcut(void);
+    extern int aga_osd_keyboard_active(void), aga_osd_key(int, int), aga_osd_mouse(int, int, unsigned);
+    static unsigned qual, buttons;
+    static int dx;
+    const unsigned x = v & 0xffu;
+    switch (v >> 8) {
+    case 0x61: qual = x; break;
+    case 0x62: buttons = x; break;
+    case 0x63: dx = (int8_t)x; break;
+    case 0x64: frf_kick_taken(aga_osd_mouse(dx, (int8_t)x, buttons)); break;
+    case 0x60: {
+        /* A key let go while AmigaOS stood still went unheard by its driver, which repeats it from then on: such a key does
+         * not get through until it is let go or another one comes. */
+        static unsigned held = 0xffu, ghost = 0xffu; static uint32_t backs, back_ms;
+        const int again = x == held;
+        if (frf_lend_count[1] != backs) { backs = frf_lend_count[1]; ghost = held; back_ms = frf_ms(); }
+        if (x & 0x80u) { if ((x & 0x7fu) == held) held = 0xffu; }
+        else if (x < 0x60u || x > 0x67u) held = x;
+        if (x == ghost) { frf_kick_taken(1); break; }
+        ghost = 0xffu;
+        /* CPU1 heard this key before AmigaOS did (frf_usb_lend.c) and has done what is to be done: here only what the
+         * Amiga must not get. Releases it always gets. */
+        if (frf_usb_listen && frf_listen_keys && (frf_listen_held || frf_ms() - frf_listen_ms < 400u)) {
+            extern int aga_osd_was_open(void), aga_disk_slot_available(int);
+            frf_kick_taken(!(x & 0x80u) && (x < 0x60u || x > 0x67u) &&
+                (aga_osd_was_open() || x == 0x6f || (x == 0x5f && !(qual & 0x3bu)) || (x == 0x58 && (qual & 8u)) ||
+                 (x >= 0x50u && x <= 0x53u && (qual & 9u) == 9u && aga_disk_slot_available((int)(x - 0x50u)))));
+            break;
+        }
+        /* F12: 6F from hid.usbclass, but Help from the ROM's bootkeyboard.usbclass - with Shift it stays Help. Ctrl F9 */
+        if (x == 0x6f || (x == 0x5f && !(qual & 0x3bu)) || (x == 0x58 && (qual & 8u))) {
+            /* nor does one that was on its way when it all stopped */
+            if (!again && !(backs && frf_ms() - back_ms < 2000u)) aga_osd_shortcut();
+            frf_kick_taken(1);
+        }
+        else frf_kick_taken(aga_osd_keyboard_active() && aga_osd_key((int)(x & 0x7fu), (int)(x >> 7)));
+        break; }
+    }
+}
+static frf_vc4_focus_notice frf_vc4_focus_observed;
+static int frf_virtual_aga_picture_write(uint64_t far, int size, uint64_t raw)
+{
+    if (far != 0xDFF1F2u || size != 2) return 0;
+    uint32_t v = (uint32_t)raw & 0xffffu;
+    /* Upstream AGA-STORM 1.125 VideoCore.card sends this from SetSwitch
+     * on VC4 and VC6. Acknowledge the new message, retain diagnostic
+     * state, and leave HVS output ownership with existing stable-list
+     * detection; no RTG steal during WHDLoad blank or reset. */
+    if(frf_vc4_focus_accept(&frf_vc4_focus_observed,(uint16_t)v))
+        return 1;
+    if(v==FRF_STRAP_WORD){ frf_boot_strap(); return 1; }
+    if(frf_usb_now && v>=0x6000u && v<=0x64ffu){ frf_usbkeys(v); return 1; }
+#ifdef FRF_SNAP_DEV_CAPTURE
+    /* FRFSnap's words: its registration is not needed any more */
+    if(v==0x5CFDu||v==0x5CFCu||v==0x5CFBu){frf_snap_query=1;return 1;}
+    if(v==0x5CFEu||(v&0xFFE2u)==0x5C80u||(v&0xFFF2u)==0x5CA0u)return 1;
+#endif
+    if ((v & 0xFFC2u) == 0x58C0u) { aga_video_cut_data((int)((v & 1u) | ((v >> 1) & 0x1eu))); return 1; }
+    if ((v & 0xFFF2u) == 0x5870u) { aga_video_cut_store((int)((v & 1u) | ((v >> 1) & 6u))); return 1; }
+    if ((v & 0xFFF0u) == 0x5900u) { aga_video_set_zoom((int)(v & 7u)); aga_video_set_sharp((int)((v >> 3) & 1u)); return 1; }
+    if ((v & 0xFFFCu) == 0x5920u) { aga_video_set_look((int)(v & 3u)); return 1; }
+    if ((v & 0xFFFCu) == 0x5970u) { aga_video_set_scale((int)(v & 3u)); return 1; }
+    if ((v & 0xFF02u) == 0x5000u) { aga_video_scan_select((int)((v & 1u) | ((v >> 1) & 0x7eu))); return 1; }
+    if ((v & 0xFF02u) == 0x5300u) { aga_video_scan_value((int)((v & 1u) | ((v >> 1) & 0x7eu))); return 1; }
+    if ((v & 0xFFF8u) == 0x5980u) { aga_video_set_scanlines((int)(v & 7u)); return 1; }
+    if ((v & 0xFF00u) == 0x5700u) { aga_video_set_pos_x((int)(int8_t)(v & 0xffu)); return 1; }
+    if ((v & 0xFF00u) == 0x5600u) { aga_video_set_pos_y((int)(int8_t)(v & 0xffu)); return 1; }
+    if ((v & 0xFFF0u) == 0x59B0u) { aga_video_set_border(0, (int)(v & 15u)); return 1; }
+    if ((v & 0xFFF0u) == 0x59C0u) { aga_video_set_border(1, (int)(v & 15u)); return 1; }
+    if ((v & 0xFFFEu) == 0x59D0u) { aga_flickerfix((int)(v & 1u)); return 1; }
+    if ((v & 0xFFF8u) == 0x59E0u) { aga_video_set_laced_scanlines((int)(v & 7u)); return 1; }
+    if ((v & 0xFFF8u) == 0x59F0u) { aga_brightness((int)(v & 7u)); return 1; }
+    if ((v & 0xFFFEu) == 0x5910u) { aga_video_standard((int)(v & 1u)); return 1; }
+    if ((v & 0xFFF2u) == 0x5170u) { aga_video_set_ntsc_scanlines((int)((v & 1u) | ((v >> 1) & 6u))); return 1; }
+    if ((v & 0xFFF2u) == 0x5140u) { aga_hdmi_monitor_nibble((int)((v & 1u) | ((v >> 1) & 14u))); return 1; }
+    if ((v & 0xFFFEu) == 0x5160u) { aga_hdmi_monitor((int)(v & 1u)); return 1; }
+    if ((v & 0xFFC2u) == 0x5200u) { aga_hdmi_fx_value((int)((v & 1u) | ((v >> 1) & 30u))); return 1; }
+    if ((v & 0xFFE2u) == 0x5240u) { aga_hdmi_fx_param((int)((v & 1u) | ((v >> 1) & 14u))); return 1; }
+    if ((v & 0xFFE2u) == 0x5260u) { aga_hdmi_voice_param((int)((v & 1u) | ((v >> 1) & 14u))); return 1; }
+    return 0;
+}
+#endif
 /* v19-v26 carry the 68k's SR, stack pointers, CACR and FPU control registers
    (M68k.h, REG_*_VN), reserved with -ffixed-vN. GCC 14 ignores that in
    auto-vectorised loops: 1.110's brightness table put all eight to work
@@ -46,10 +147,10 @@ static inline void aga_vrestore(struct aga_vsave *s)
 #include "mmu.h"
 #include "tlsf.h"
 #include "M68k.h"
+extern struct M68KState *__m68k_state;
 #ifdef AGA_PISTORM
 extern int aga_mode;
 #endif
-extern uint32_t EPOCH;
 #include "cache.h"
 #include "intc.h"
 
@@ -380,10 +481,6 @@ enum
 };
 
 int block_c0;
-extern int zorro_disable;
-extern int disable_scsi;
-extern int beamcon0_pal_clear;
-extern int beamcon0_pal_set;
 
 #ifdef FRF_VIRTUAL_AGA
 extern uintptr_t aga_chip_base;
@@ -395,13 +492,7 @@ extern uint32_t aga_chip_size;
 #define FRF_CIAA_TOD_HZ 50u
 #define FRF_CIAB_TOD_HZ 15600u
 
-struct frf_vcia {
-    uint8_t pra, prb, ddra, ddrb;
-    uint16_t ta, tb, la, lb;
-    uint32_t tod, alarm, tod_latch;
-    uint8_t sdr, icr, imask, cra, crb;
-    uint8_t tod_latched, tod_running;
-};
+#include "frf_snap_vcia.h"
 
 static struct frf_vcia frf_ciaa = {
     .pra = 0x00, .prb = 0xff, .ta = 0xffff, .tb = 0xffff,
@@ -423,15 +514,46 @@ static volatile uint8_t frf_ciab_takeover_pending;
 static uint8_t frf_kbd_q[FRF_KBD_QN];
 static uint8_t frf_kbd_qr, frf_kbd_qw;
 static uint32_t frf_kbd_drop;
-/* R88: true CIA keyboard pipeline counters.  Queued raw bytes arrive
-   from CPU1, transmit/ACK is CPU3/Amiga driven; display independently. */
-volatile uint32_t frf_r88_kbd_enqueued;
-volatile uint32_t frf_r88_kbd_tx_started;
-volatile uint32_t frf_r88_kbd_tx_delivered;
-volatile uint32_t frf_r88_kbd_ack_count;
-volatile uint32_t frf_r88_kbd_qdepth;
-volatile uint32_t frf_r88_kbd_waiting_ack;
-volatile uint32_t frf_r88_kbd_queue_dropped;
+/* v1.121 OSD: USB CPU1 publishes raw codes here. The virtual AGA
+ * guest CPU drains them and calls aga_osd_key outside the CIA lock.
+ * This keeps ARM video/OSD operations off the TinyUSB host core. */
+static volatile uint32_t frf_osd_hotkey_requests;
+static frf_osd_hotkey_latch frf_osd_latch;
+/* Cross-core guest reset requests: CPU1 HID / core0 OSD -> core0 MainLoop.
+ * This never reboots the Raspberry Pi itself. */
+/* CIA-B /FLAG from virtual floppy INDEX or change edge. These can
+ * originate with chipset lock held on core 3. Publish atomically only. */
+static volatile uint32_t frf_disk_index_requests;
+void frf_vcia_disk_index_request(void)
+{
+    __atomic_add_fetch(&frf_disk_index_requests,1u,__ATOMIC_RELEASE);
+}
+static volatile uint32_t frf_guest_reset_requests;
+void frf_vcia_guest_soft_reset_request(void)
+{
+    extern void emu68_raise_snap(void);
+    __atomic_add_fetch(&frf_guest_reset_requests,1u,__ATOMIC_RELEASE);
+    frf_pause(0);
+    emu68_raise_snap();         /* the main loop looks when INT64 says so */
+}
+int frf_vcia_guest_soft_reset_pending(void) { return __atomic_load_n(&frf_guest_reset_requests,__ATOMIC_ACQUIRE)!=0u; }
+int frf_vcia_guest_soft_reset_take(void)
+{
+    return __atomic_exchange_n(&frf_guest_reset_requests,0u,
+                                __ATOMIC_ACQ_REL)!=0u;
+}
+
+void frf_vcia_osd_hotkey(void)
+{
+    __atomic_add_fetch(&frf_osd_hotkey_requests,1u,__ATOMIC_RELEASE);
+}
+volatile uint32_t frf_osd_input_emitted,frf_osd_input_drained;
+volatile uint32_t frf_osd_last_emitted,frf_osd_last_drained;
+volatile uint32_t frf_osd_hotkey_accepted;
+static uint8_t frf_osd_pending[FRF_KBD_QN];
+static uint8_t frf_osd_rd,frf_osd_wr;
+
+
 /* Real Amiga keyboard wire timing.
    A byte is eight ~60 us bit cells (~480 us total), then the keyboard waits
    for the host's SP handshake. The host pulse is specified as >=85 us for
@@ -443,23 +565,65 @@ static uint8_t  frf_kbd_wait_ack;
 static uint8_t  frf_kbd_ack_active;
 static uint64_t frf_kbd_ack_start;
 static uint64_t frf_kbd_next_tick;
+/* CIA keyboard backpressure telemetry. Read through atomic snapshot API. */
+static volatile uint32_t frf_kbd_peak, frf_kbd_recover, frf_kbd_ack_ok;
+static uint64_t frf_kbd_ack_deadline;
+void frf_vcia_keyboard_stats(uint32_t *depth, uint32_t *peak,
+                             uint32_t *drops, uint32_t *timeouts,
+                             uint32_t *acks)
+{
+    if (depth) *depth = (uint32_t)((frf_kbd_qw - frf_kbd_qr) & (FRF_KBD_QN - 1u));
+    if (peak) *peak = __atomic_load_n(&frf_kbd_peak, __ATOMIC_RELAXED);
+    if (drops) *drops = __atomic_load_n(&frf_kbd_drop, __ATOMIC_RELAXED);
+    if (timeouts) *timeouts = __atomic_load_n(&frf_kbd_recover, __ATOMIC_RELAXED);
+    if (acks) *acks = __atomic_load_n(&frf_kbd_ack_ok, __ATOMIC_RELAXED);
+}
 
+static void frf_vcia_keyboard_now(uint8_t raw)
+{
+    frf_vcia_lock();
+    uint8_t n=(uint8_t)((frf_kbd_qw+1u)&(FRF_KBD_QN-1u));
+    if(n==frf_kbd_qr){
+        frf_kbd_qr=(uint8_t)((frf_kbd_qr+1u)&(FRF_KBD_QN-1u));
+        frf_kbd_drop++;
+    }
+    frf_kbd_q[frf_kbd_qw]=raw;
+    frf_kbd_qw=n;
+    uint32_t pending=(uint32_t)((frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u));
+    if(pending>frf_kbd_peak)frf_kbd_peak=pending;
+    frf_vcia_unlock();
+}
 void frf_vcia_keyboard_raw(uint8_t raw)
 {
     frf_vcia_lock();
-    uint8_t n = (uint8_t)((frf_kbd_qw + 1u) & (FRF_KBD_QN - 1u));
-    if (n == frf_kbd_qr) {
-        frf_kbd_qr = (uint8_t)((frf_kbd_qr + 1u) & (FRF_KBD_QN - 1u));
+    uint8_t next=(uint8_t)((frf_osd_wr+1u)&(FRF_KBD_QN-1u));
+    if(next==frf_osd_rd) {
+        frf_osd_rd=(uint8_t)((frf_osd_rd+1u)&(FRF_KBD_QN-1u));
         frf_kbd_drop++;
-        ++frf_r88_kbd_queue_dropped;
     }
-    frf_kbd_q[frf_kbd_qw] = raw;
-    frf_kbd_qw = n;
-    ++frf_r88_kbd_enqueued;
-    frf_r88_kbd_qdepth=(frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u);
+    frf_osd_pending[frf_osd_wr]=raw;
+    frf_osd_wr=next;
+    __atomic_add_fetch(&frf_osd_input_emitted,1u,__ATOMIC_RELAXED);
+    __atomic_store_n(&frf_osd_last_emitted,raw,__ATOMIC_RELAXED);
     frf_vcia_unlock();
 }
 
+/* Wheel events are lower priority than real keyboard events.
+ * Atomic pair insertion with headroom in both existing queues. */
+int frf_vcia_wheel_pair(uint8_t code)
+{
+    frf_vcia_lock();
+    unsigned pending=(frf_osd_wr-frf_osd_rd)&(FRF_KBD_QN-1u);
+    unsigned queued=(frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u);
+    if(pending+queued>=FRF_KBD_QN-16u) {frf_vcia_unlock();return 0;}
+    frf_osd_pending[frf_osd_wr]=code;
+    frf_osd_wr=(frf_osd_wr+1u)&(FRF_KBD_QN-1u);
+    frf_osd_pending[frf_osd_wr]=code|0x80u;
+    frf_osd_wr=(frf_osd_wr+1u)&(FRF_KBD_QN-1u);
+    __atomic_add_fetch(&frf_osd_input_emitted,2u,__ATOMIC_RELAXED);
+    __atomic_store_n(&frf_osd_last_emitted,code|0x80u,__ATOMIC_RELAXED);
+    frf_vcia_unlock();return 1;
+}
 static inline uint64_t frf_cntvct(void)
 {
     uint64_t v; __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(v)); return v;
@@ -495,8 +659,8 @@ static void frf_vcia_overlay_recalc_locked(void)
                 MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
         cache_invalidate_all(ICACHE);
         LRU_InvalidateAll();
-        EPOCH++;
-        kprintf("[JIT:SYS] FRF OVL -> ROM + JIT epoch %u\n", EPOCH);
+        __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
+        kprintf("[JIT:SYS] FRF OVL -> ROM + JIT epoch %u\n", JIT_EPOCH_UNITS(__m68k_state->JIT_EPOCH));
     } else if (aga_chip_base && aga_chip_size) {
         /* FRF v0.10.15 COHERENT-MMU:
            FRF_VIRTUAL_AGA selects aga_use_mmu=1 on the Pi3.  The previous
@@ -516,15 +680,50 @@ static void frf_vcia_overlay_recalc_locked(void)
            survive even though the RAM is now directly mapped. */
         cache_invalidate_all(ICACHE);
         LRU_InvalidateAll();
-        EPOCH++;
+        __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
         __asm__ volatile("dsb ish; isb" ::: "memory");
 
         kprintf("[JIT:SYS] FRF OVL -> COHERENT CHIP MMU + JIT epoch %u (%u KB)\n",
-                EPOCH, aga_chip_size >> 10);
+                JIT_EPOCH_UNITS(__m68k_state->JIT_EPOCH), aga_chip_size >> 10);
     }
     __asm__ volatile("dsb ish; isb" ::: "memory");
 }
 
+
+/* Called only on the guest 68k execution core, between JIT blocks.
+ * Preserve virtual disks/SD storage; the guest CPU reset separately
+ * reloads Kickstart's initial SSP/PC after ROM overlay is restored. */
+void frf_vcia_guest_soft_reset_hardware(void)
+{
+    frf_vcia_lock();
+    frf_ciaa=(struct frf_vcia){ .pra=0x00, .prb=0xff,
+        .ta=0xffff, .tb=0xffff, .la=0xffff, .lb=0xffff,
+        .cra=0x04, .crb=0x04 };
+    frf_ciab=(struct frf_vcia){ .pra=0x8c, .prb=0xff,
+        .ta=0xffff, .tb=0xffff, .la=0xffff, .lb=0xffff,
+        .cra=0x04, .crb=0x04 };
+    frf_kbd_qr=frf_kbd_qw=0u;
+    frf_osd_rd=frf_osd_wr=0u;
+    frf_kbd_tx_active=0u;
+    frf_kbd_wait_ack=0u;
+    frf_kbd_ack_active=0u;
+    frf_kbd_tx_done=0u;
+    frf_kbd_ack_deadline=0u;
+    frf_kbd_next_tick=0u;
+    frf_ciab_takeover_pending=0u;
+    frf_vcia_last_tick=frf_cntvct();
+    frf_vcia_e_frac=0u;
+    frf_vcia_a_tod_frac=0u;
+    frf_vcia_b_tod_frac=0u;
+    /* Internal OVL must become ROM even if the game mapped chip RAM at 0. */
+    frf_vcia_overlay_recalc_locked();
+    frf_vcia_unlock();
+    /* The chipset RESET also requests PAL HDMI on the video worker,
+     * covering this hotkey and guest 68k RESET/ColdReboot alike. */
+    aga_machine_reset();  /* never while holding CIA lock */
+    extern void aga_osd_soft_reset(void);
+    aga_osd_soft_reset();
+}
 
 static unsigned frf_vcia_timer_advance(uint16_t *counter, uint16_t latch,
                                        uint8_t *cr, uint64_t ticks)
@@ -583,13 +782,29 @@ static void frf_vcia_keyboard_service_locked(void)
         frf_ciaa.icr |= 0x08u;
         frf_kbd_tx_active = 0;
         frf_kbd_wait_ack = 1;
-        frf_r88_kbd_waiting_ack=1u;
-        ++frf_r88_kbd_tx_delivered;
         frf_kbd_ack_active = 0;
+        /* Normal Amiga SP handshake occurs quickly. A missed handshake
+           must never freeze this queue forever. Recovery is bounded and
+           tracks failures, rather than silently reordering key transitions.
+           This protects future HID backend as well as the existing one. */
+        frf_kbd_ack_deadline = now + (freq / 4u); /* 250 ms */
         frf_vcia_publish_irq_locked(&frf_ciaa, 1);
         return;
     }
 
+    if (frf_kbd_wait_ack && frf_kbd_ack_deadline &&
+        (int64_t)(now - frf_kbd_ack_deadline) >= 0) {
+        ++frf_kbd_recover;
+#ifndef FRF_KBD_ACK_RECOVERY
+        frf_kbd_ack_deadline = 0; /* report once, not each service tick */
+#endif
+#ifdef FRF_KBD_ACK_RECOVERY
+        frf_kbd_wait_ack = 0;
+        frf_kbd_ack_active = 0;
+        frf_kbd_ack_deadline = 0;
+        frf_kbd_next_tick = now;
+#endif
+    }
     if (frf_kbd_wait_ack || frf_kbd_qr == frf_kbd_qw)
         return;
     if (frf_kbd_next_tick && (int64_t)(now - frf_kbd_next_tick) < 0)
@@ -597,8 +812,6 @@ static void frf_vcia_keyboard_service_locked(void)
 
     uint8_t raw = frf_kbd_q[frf_kbd_qr];
     frf_kbd_qr = (uint8_t)((frf_kbd_qr + 1u) & (FRF_KBD_QN - 1u));
-    ++frf_r88_kbd_tx_started;
-    frf_r88_kbd_qdepth=(frf_kbd_qw-frf_kbd_qr)&(FRF_KBD_QN-1u);
     uint8_t wire = (uint8_t)(((raw & 0x7fu) << 1) | ((raw >> 7) & 1u));
 
     frf_kbd_tx_sdr = (uint8_t)~wire;
@@ -641,24 +854,104 @@ static void frf_vcia_tod_step_locked(struct frf_vcia *c, int is_a, uint64_t n)
     }
 }
 
-void frf_vcia_service(void)
+/* the USB keys and what the menu does with them; all there is while paused */
+extern volatile int frf_off;
+void frf_vcia_input_service(void)
 {
-    uint64_t now = frf_cntvct(), freq = frf_cntfrq();
+    /* Drain at most 16 USB raw codes per pump on the guest CPU.
+     * Do not hold CIA lock across AGA video functions. */
+    uint8_t pending[16];unsigned got=0;
     frf_vcia_lock();
-
-    /* WHDLoad takeover cleanup, deferred out of the AGA register hook so
-       lock ordering remains CIA -> AGA everywhere. */
-    if (__atomic_exchange_n(&frf_ciab_takeover_pending, 0u, __ATOMIC_ACQ_REL)) {
-        frf_ciab.imask = 0;
-        frf_ciab.icr = 0;
-        frf_vcia_publish_irq_locked(&frf_ciab, 0);
+    while(got<16u && frf_osd_rd!=frf_osd_wr){
+        pending[got++]=frf_osd_pending[frf_osd_rd];
+        frf_osd_rd=(uint8_t)((frf_osd_rd+1u)&(FRF_KBD_QN-1u));
     }
-
-    if (!frf_vcia_last_tick) {
-        frf_vcia_last_tick = now;
-        frf_vcia_unlock();
-        return;
+    frf_vcia_unlock();
+    for(unsigned i=0;i<got;i++){
+        unsigned raw=pending[i], code=raw&0x7fu;
+        __atomic_add_fetch(&frf_osd_input_drained,1u,__ATOMIC_RELAXED);
+        __atomic_store_n(&frf_osd_last_drained,raw,__ATOMIC_RELAXED);
+        if(code==0x7cu){                          /* Pause: no Amiga key */
+            if(!(raw&0x80u) && !frf_off)frf_pause(!frf_paused);
+            continue;
+        }
+        /* PC F12 is private to FRF OSD: no Amiga raw key assigned.
+         * Right Ctrl is kept out of Left-Ctrl shortcut tracking, then
+         * translated to normal Amiga Ctrl for the guest. */
+        if(code==0x7du){
+            if(!frf_usb_listen)frf_vcia_keyboard_now((uint8_t)((raw&0x80u)|0x63u));
+            continue;
+        }
+        if(aga_osd_keyboard_active() && aga_osd_key((int)code,(int)(raw>>7)))
+            continue;
+        /* Left Ctrl+Left Shift+F1..F4: disk image from swap slot 1..4 into DF0. With no image in that slot the key is the Amiga's. */
+        {
+            extern int aga_disk_slot_available(int slot),aga_disk_slot_insert(int drive,int slot);
+            static uint8_t ctrl,shift,taken;
+            const unsigned slot=code-0x50u;
+            if(code==0x63u)ctrl=!(raw&0x80u);
+            if(code==0x60u)shift=!(raw&0x80u);
+            if(slot<4u && (raw&0x80u) && (taken&(1u<<slot))){ taken&=(uint8_t)~(1u<<slot); continue; }
+            if(slot<4u && !(raw&0x80u) && ctrl && shift && aga_disk_slot_available((int)slot)){
+                const int rc=aga_disk_slot_insert(0,(int)slot);
+                if(rc==-2)kprintf("[AGA] Ctrl+Shift+F%u: DF0 has unsaved writes, not swapped\n",slot+1u);
+                taken|=(uint8_t)(1u<<slot);
+                continue;
+            }
+        }
+        if(code==0x7eu)continue;                  /* F12: never an Amiga key */
+        if(frf_usb_listen)continue;               /* it has the key from its own driver */
+        if((frf_paused || frf_off) && !(raw&0x80u))continue;   /* nobody there to take it */
+        frf_vcia_keyboard_now((uint8_t)raw);
     }
+    /* RC9: HID press is never discarded during the short HVS handoff when
+     * the native-video active flag may not yet reflect the next frame.
+     * Accept on native output, otherwise expire within 500ms on desktop.
+     * No OSD drawing from USB Core1; menu stays on guest/AGA service core.
+     */
+    uint32_t requested=__atomic_load_n(&frf_osd_hotkey_requests,__ATOMIC_ACQUIRE);
+    int osd_event=frf_osd_hotkey_step(&frf_osd_latch,requested,
+        aga_osd_keyboard_active(),frf_cntvct(),frf_cntfrq());
+    if(osd_event>0) {
+        aga_osd_shortcut();
+        __atomic_add_fetch(&frf_osd_hotkey_accepted,1u,__ATOMIC_RELAXED);
+    } else if(osd_event<0) {
+        kprintf("[FRF OSD] F12 expired while RTG owns HDMI (%u)\n",requested);
+    }
+    { extern volatile int frf_lend_show; extern void aga_osd_usb_notice(int);
+      const int n=frf_lend_show; if(n){ frf_lend_show=0; aga_osd_usb_notice(n==1); } }
+    if(__atomic_load_n(&aga_osd_pend,__ATOMIC_ACQUIRE) || __atomic_load_n(&osd_mev_pend,__ATOMIC_ACQUIRE))aga_osd_run();
+    { extern void aga_osd_files(void); aga_osd_files(); }
+}
+/* When the next timer interrupt comes, in counter ticks: the chipset loop
+   compares every step (2.3 us). Written with the CIA lock held. */
+volatile uint64_t frf_vcia_due;
+
+static uint64_t frf_vcia_next_locked(const struct frf_vcia *c)
+{
+    uint64_t n = ~0ull;
+    const int b_counts_a = (c->crb & 0x41u) == 0x41u;
+    if ((c->cra & 0x21u) == 0x01u && ((c->imask & 1u) || (b_counts_a && (c->imask & 2u))))
+        n = (uint64_t)c->ta + 1u;
+    if ((c->crb & 0x61u) == 0x01u && (c->imask & 2u) && (uint64_t)c->tb + 1u < n)
+        n = (uint64_t)c->tb + 1u;
+    return n;
+}
+static void frf_vcia_schedule_locked(void)
+{
+    const uint64_t freq = frf_cntfrq();
+    uint64_t a = frf_vcia_next_locked(&frf_ciaa), b = frf_vcia_next_locked(&frf_ciab);
+    if (b < a) a = b;
+    if (a > 0x10000u) a = 0x10000u;             /* nothing due: look again in 92 ms */
+    a = a * freq;
+    a = a > frf_vcia_e_frac ? a - frf_vcia_e_frac : 1u;
+    frf_vcia_due = frf_vcia_last_tick + (a + FRF_CIA_ECLOCK_HZ - 1u) / FRF_CIA_ECLOCK_HZ;
+}
+/* Bring timers and clocks up to now. Any core: the time is read with the lock held. */
+static void frf_vcia_advance_locked(void)
+{
+    const uint64_t now = frf_cntvct(), freq = frf_cntfrq();
+    if (!frf_vcia_last_tick || (int64_t)(now - frf_vcia_last_tick) <= 0) return;
     uint64_t dt = now - frf_vcia_last_tick;
     frf_vcia_last_tick = now;
 
@@ -680,10 +973,95 @@ void frf_vcia_service(void)
         uint64_t n = q / freq; frf_vcia_b_tod_frac = q % freq;
         if (n) frf_vcia_tod_step_locked(&frf_ciab, 0, n);
     }
+}
+void frf_vcia_timers(void)
+{
+    frf_vcia_lock();
+    frf_vcia_advance_locked();
+    frf_vcia_schedule_locked();
+    frf_vcia_unlock();
+}
+
+void frf_vcia_service(void)
+{
+    frf_vcia_input_service();
+    frf_vcia_lock();
+    uint64_t now = frf_cntvct();
+
+    /* A disk INDEX signal is CIA-B FLAG, ICR bit 4. Do not call back
+     * into virtual CIA while holding AGA's chipset lock. */
+    if (__atomic_exchange_n(&frf_disk_index_requests,0u,
+                             __ATOMIC_ACQ_REL)) {
+        frf_ciab.icr |= 0x10u;
+        frf_vcia_publish_irq_locked(&frf_ciab,0);
+    }
+
+    /* WHDLoad takeover cleanup, deferred out of the AGA register hook so
+       lock ordering remains CIA -> AGA everywhere. */
+    if (__atomic_exchange_n(&frf_ciab_takeover_pending, 0u, __ATOMIC_ACQ_REL)) {
+        frf_ciab.imask = 0;
+        frf_ciab.icr = 0;
+        frf_vcia_publish_irq_locked(&frf_ciab, 0);
+    }
+
+    if (!frf_vcia_last_tick) {
+        frf_vcia_last_tick = now;
+        frf_vcia_unlock();
+        return;
+    }
+    frf_vcia_advance_locked();
+    frf_vcia_schedule_locked();
     frf_vcia_keyboard_service_locked();
     frf_vcia_unlock();
 }
 
+#ifdef FRF_SNAP_DEV_CAPTURE
+int frf_vcia_snapshot_capture(struct frf_vcia_snapshot *dst)
+{
+    if(!dst)return 0;
+    frf_vcia_lock();
+    /* Avoid taking a state in the middle of the host keyboard wire protocol.
+       The pending physical input queue is not part of a WHDLoad game. */
+    int ok=!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
+           frf_kbd_qr==frf_kbd_qw;
+    if(ok){
+        memset(dst,0,sizeof *dst);
+        dst->cia[0]=frf_ciaa;dst->cia[1]=frf_ciab;
+        dst->e_frac=frf_vcia_e_frac;dst->a_tod_frac=frf_vcia_a_tod_frac;
+        dst->b_tod_frac=frf_vcia_b_tod_frac;dst->freq=frf_cntfrq();
+        dst->overlay=overlay;
+        dst->takeover_pending=__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+        ok=frf_vcia_snapshot_valid(dst,dst->freq);
+    }
+    frf_vcia_unlock();
+    return ok;
+}
+int frf_vcia_snapshot_restore_if_idle(const struct frf_vcia_snapshot *s)
+{
+    if(!frf_vcia_snapshot_valid(s,frf_cntfrq()))return 0;
+    frf_vcia_lock();
+    int ok=!overlay&&!frf_kbd_tx_active&&!frf_kbd_wait_ack&&!frf_kbd_ack_active&&
+           frf_kbd_qr==frf_kbd_qw&&
+           !__atomic_load_n(&frf_ciab_takeover_pending,__ATOMIC_ACQUIRE);
+    if(ok){
+        frf_ciaa=s->cia[0];frf_ciab=s->cia[1];
+        frf_vcia_e_frac=s->e_frac;frf_vcia_a_tod_frac=s->a_tod_frac;frf_vcia_b_tod_frac=s->b_tod_frac;
+        /* Paula INTREQ is restored by the chipset image, not re-raised here.
+           Core3 rebases its wall clock when the held transaction releases. */
+    }
+    frf_vcia_unlock();
+    return ok;
+}
+void frf_vcia_snapshot_rebase(uint64_t pause_ticks)
+{
+    frf_vcia_lock();
+    if(frf_vcia_last_tick)frf_vcia_last_tick+=pause_ticks;
+    if(frf_kbd_tx_active)frf_kbd_tx_done+=pause_ticks;
+    if(frf_kbd_ack_active)frf_kbd_ack_start+=pause_ticks;
+    if(frf_kbd_next_tick)frf_kbd_next_tick+=pause_ticks;
+    frf_vcia_unlock();
+}
+#endif
 static uint8_t frf_vcia_port_read_locked(struct frf_vcia *c, int is_a, unsigned port)
 {
     if (is_a && port == 0u) {
@@ -829,9 +1207,9 @@ static void frf_vcia_write_one_locked(int is_a, unsigned r, uint8_t v)
                 uint64_t earliest = frf_kbd_ack_start + (min_ticks ? min_ticks : 1u);
                 frf_kbd_next_tick = ((int64_t)(earliest - now) > 0) ? earliest : now;
                 frf_kbd_wait_ack = 0;
-                frf_r88_kbd_waiting_ack=0u;
-                ++frf_r88_kbd_ack_count;
                 frf_kbd_ack_active = 0;
+                frf_kbd_ack_deadline = 0;
+                ++frf_kbd_ack_ok;
             }
         }
 
@@ -865,8 +1243,11 @@ static int frf_vcia_write(uint64_t far, int size, uint64_t value)
     if (size == 1) v = (uint8_t)value;
     else if (size == 2) v = which ? (uint8_t)(value >> 8) : (uint8_t)value;
     else return 1;
+    { extern void frf_pace_cia(int); frf_pace_cia(1); }
     frf_vcia_lock();
+    frf_vcia_advance_locked();
     frf_vcia_write_one_locked(which ? 0 : 1, reg, v);
+    frf_vcia_schedule_locked();
     frf_vcia_unlock();
     return 1;
 }
@@ -875,7 +1256,9 @@ static int frf_vcia_read(uint64_t far, int size, uint64_t *value)
 {
     int which; unsigned reg; uint8_t v;
     if (!frf_vcia_decode(far, &which, &reg)) return 0;
+    { extern void frf_pace_cia(int); frf_pace_cia(0); }
     frf_vcia_lock();
+    frf_vcia_advance_locked();
     v = frf_vcia_read_one_locked(which ? 0 : 1, reg);
     frf_vcia_unlock();
     if (size == 1) *value = v;
@@ -883,6 +1266,25 @@ static int frf_vcia_read(uint64_t far, int size, uint64_t *value)
                                        : (0xff00u | v);
     else *value = 0xffffffffffffffffULL;
     return 1;
+}
+#endif
+
+#ifdef FRF_VIRTUAL_AGA
+/* The CIAs hold their interrupt lines until the ICR is read, and Paula takes a line that is still low again at once.
+   An INTREQ bit cleared while its CIA waits comes back; without this the interrupt is lost, and with it a timer
+   somebody waits for (AmigaOS clears PORTS after the server of another device has answered: the PowerPC's). */
+static void frf_vcia_relatch(uint16_t cleared)
+{
+    if ((cleared & FRF_INTF_PORTS) && (__atomic_load_n(&frf_ciaa.icr, __ATOMIC_ACQUIRE) & 0x80u)) {
+        frf_vcia_lock();
+        if (frf_vcia_irq_active(&frf_ciaa)) aga_virtual_cia_irq(FRF_INTF_PORTS, 1);
+        frf_vcia_unlock();
+    }
+    if ((cleared & FRF_INTF_EXTER) && (__atomic_load_n(&frf_ciab.icr, __ATOMIC_ACQUIRE) & 0x80u)) {
+        frf_vcia_lock();
+        if (frf_vcia_irq_active(&frf_ciab)) aga_virtual_cia_irq(FRF_INTF_EXTER, 1);
+        frf_vcia_unlock();
+    }
 }
 #endif
 
@@ -902,7 +1304,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         kprintf("Write in high memory with far %p, size %d, value %08x\n", far, size, value);
         return 0;
     }
-    if (disable_scsi) {
+    if (globals.scsi_disable) {
         if (far >= 0x00da0000 && far <= 0x00da7fff) {
             return 1;
         }
@@ -916,8 +1318,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
             INT_shadow.INTENA &= ~(value & 0x7fff);
         }
         if (INT_shadow.ARMPending) {
-            struct M68KState *ctx;
-            __asm__ volatile("mov %0, "CTX_POINTER_ASM"\n":"=r"(ctx));
+            struct M68KState *ctx = (struct M68KState *)__m68k_state;      /* the PowerPC's core comes here, too */
             ctx->INTF.ARM = (INT_shadow.INTENA & 0x6000) == 0x6000 ? 0x01 : 0;
         }
     }
@@ -930,8 +1331,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
             INT_shadow.INTREQ &= ~(value & 0x3fff);
         }
         if ((value & 0xa000) == 0x2000) {
-            struct M68KState *ctx;
-            __asm__ volatile("mov %0, "CTX_POINTER_ASM"\n":"=r"(ctx));
+            struct M68KState *ctx = (struct M68KState *)__m68k_state;      /* the PowerPC's core comes here, too */
             ctx->INTF.ARM = 0;
             INT_shadow.ARMPending = 0;
         }
@@ -943,6 +1343,8 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
     if (frf_vcia_write(far, size, value)) return 1;
+    if (frf_virtual_aga_picture_write(far, size, value)) return 1;
+    if (far==0xDFF1F2 && size==2 && (value&0xffffu)==0x5A0Fu) { aga_video_request_rtg_return(); return 1; }
     /* FRF standalone runtime ADF commands must work with aga_mode == 1.
      * Their interception used to be inside if(!aga_mode), unreachable in
      * the bare-metal machine. Only the explicit $ADxx magic is claimed. */
@@ -987,16 +1389,16 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         return 1;
     }
     if (far == 0xDFF1E8 && size == 2) { aga_diag_select((uint16_t)value); return 1; }
-    /* agaboot hands over an AllocMem(MEMF_CHIP) buffer for the Paula DMA rings.
-       Only before sandbox entry, so it can never be confused with a game
-       writing sprite 7's pointer once the virtual chipset is live. */
+    /* agaboot predaje AllocMem(MEMF_CHIP) međuspremnik za Paula DMA ringove.
+       Samo prije ulaska u sandbox, pa se nikad ne može zamijeniti s igrom
+       koja piše pokazivač spritea 7 kad virtualni chipset postane živ. */
     if (far == 0xDFF1EA && size == 4 && !aga_sandbox_active) { aga_audio_set_ring((uint32_t)value); return 1; }
-    /* agaboot BUSTEST lends a chip RAM buffer; outside the sandbox only, like the ring */
+    /* agaboot BUSTEST posuđuje chip RAM međuspremnik; samo izvan sandboxa, kao i ring */
     if (far == 0xDFF1EC && size == 4 && !aga_sandbox_active) { aga_bustest_set_buffer((uint32_t)value); return 1; }
-    /* agaboot lends the chip RAM for HAM6 on the RGB port (0 = off); outside the sandbox only, like the ring */
+    /* agaboot posuđuje chip RAM za HAM6 na RGB portu (0 = isključeno); samo izvan sandboxa, kao i ring */
     if (far == 0xDFF1F4 && size == 4 && !aga_sandbox_active) { aga_rgbout_set_block((uint32_t)value); return 1; }
-    /* ...and graphics.library's copinit: in a WHDLoad game the RGB port is black while the OS's own display runs from it.
-       Long and outside the sandbox only: inside it $1F8 is the virtual chipset's window width (agawindow, a word) */
+    /* ...i graphics.libraryin copinit: u WHDLoad igri RGB port je crn dok OS-ov vlastiti prikaz ide s njega.
+       Long i samo izvan sandboxa: unutra je $1F8 širina prozora virtualnog chipseta (agawindow, riječ) */
     if (far == 0xDFF1F8 && size == 4 && !aga_sandbox_active) { aga_rgbout_set_os_list((uint32_t)value); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0B) { aga_program_mode = 0; aga_game_mode = 0; aga_sandbox_enter(); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0C) { aga_program_mode = 0; aga_game_mode = 1; aga_sandbox_enter(); return 1; }
@@ -1012,9 +1414,9 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0F) { aga_sandbox_leave(); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5C00) { aga_redirect_test(value & 0xF); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5D00) { aga_audio_mask(value & 0xF); return 1; }
-    /* $5E00 AGA / $5E01 ECS Denise / $5E03 ECS Denise the user forced: which
-       chipset the next game gets, from the WHDLoad slave's own AGA flag or the
-       user's setting. Sent before the enter word. */
+    /* $5E00 AGA / $5E01 ECS Denise / $5E03 ECS Denise koje je korisnik forsirao: koji
+       chipset dobiva sljedeća igra, iz WHDLoad slaveove vlastite AGA zastavice ili
+       korisnikove postavke. Šalje se prije enter riječi. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5E00 && (value & 3) != 2) { aga_chipset_ecs((int)(value & 3)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5F00) { aga_overlay_idle = value & 1; aga_video_overlay_enable((value >> 1) & 1); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0xAD00) { aga_disk_command(value & 0xFF); return 1; }
@@ -1022,55 +1424,61 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
        sharp scaling (bit 3) - agaboot ZOOM */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5800) { aga_blit_mode((int)(value & 3)); return 1; }   /* agaboot BLITTIMING */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5810) { aga_beam_mode = (int)(value & 3); return 1; }   /* agaboot BEAM */
-    /* $5821 / $5820: the emulated chipset's sound on HDMI as well, on / off (agaboot SOUND, aga_hdmi.c) */
-    if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5820) { aga_hdmi_enable((int)(value & 1)); return 1; }
-    /* $5830 off / $5831 A500 / $5834 A1200: the filters on HDMI sound (agaboot SOUND FILTER, aga_hdmi_filter.h).
-       Bits 1 and 15 stay clear: a kernel without this line stores the word as the core's aga_ctrl,
-       where those two mean "windowed" and "use the register" */
+    /* $5821 / $5820: zvuk emuliranog chipseta i na HDMI-ju, uključen / isključen (agaboot SOUND, aga_hdmi.c) */
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5820) { aga_hdmi_enable((int)(value & 1)); return 1; } if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5824) { aga_hdmi_wb_other((int)(value & 1)); return 1; }
+    /* $5830 isključeno / $5831 A500 / $5834 A1200: filteri na HDMI zvuku (agaboot SOUND FILTER, aga_hdmi_filter.h).
+       Bitovi 1 i 15 ostaju čisti: kernel bez ovog retka sprema riječ kao jezgrin aga_ctrl,
+       gdje ta dva znače "windowed" i "koristi registar" */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF8) == 0x5830 && ((value & 7) <= 1 || (value & 7) == 4)) { aga_hdmi_filter((value & 4) ? 2 : (int)(value & 1)); return 1; }
-    /* the Sound window's mix: $5840 + n HDMI volume, $5850 + n stereo width, n = bit 0 | bits 2-3 >> 1
-       (bit 1 clear, as above); $5860 / $5861 left and right as they are / swapped */
+    /* mix u Sound prozoru: $5840 + n HDMI glasnoća, $5850 + n stereo širina, n = bit 0 | bitovi 2-3 >> 1
+       (bit 1 čist, kao gore); $5860 / $5861 lijevi i desni kako jesu / zamijenjeni */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5840) { aga_hdmi_volume((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5850) { aga_audio_stereo((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5860) { aga_audio_swap((int)(value & 1)); return 1; }
-    /* the custom crop (arm/aga_crop.h, agaboot RTG Image - Crop...): $58C0 + E5(d) five bits of an edge,
-       $5870 + E3(s) it into edge s & 3 of PAL (s < 4) or NTSC, $5880 + E3(s) the crop screen with that
-       edge marked; bits 1 and 15 clear, as above */
+    /* custom crop (arm/aga_crop.h, agaboot RTG Image - Crop...): $58C0 + E5(d) pet bitova jednog ruba,
+       $5870 + E3(s) to u rub s & 3 PAL-a (s < 4) ili NTSC-a, $5880 + E3(s) crop ekran s tim
+       rubom označenim; bitovi 1 i 15 čisti, kao gore */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFC2) == 0x58C0) { aga_video_cut_data((int)((value & 1) | ((value >> 1) & 0x1E))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5870) { aga_video_cut_store((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5880) { aga_video_crop_screen((int)((value & 1) | ((value >> 1) & 6))); return 1; }
-    /* AHI (aga-hdmi.audio): $58A0 + E4(n) four more bits of its ring's address, n = bit 0 | bits 2-4 >> 1
-       (bit 1 clear, as above); $5895 the ring from that address on, $5894 off */
+    /* AHI (aga-hdmi.audio): $58A0 + E4(n) još četiri bita adrese njegovog ringa, n = bit 0 | bitovi 2-4 >> 1
+       (bit 1 čist, kao gore); $5895 ring od te adrese nadalje, $5894 isključen */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFE2) == 0x58A0) { aga_hdmi_ahi_nibble((int)((value & 1) | ((value >> 1) & 0xE))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5894) { aga_hdmi_ahi((int)(value & 1)); return 1; }
     /* Paula on HDMI: $5899 band-limited, $5898 classic (agaboot SOUND PAULA) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5898) { aga_hdmi_paula((int)(value & 1)); return 1; }
-    /* HDMI sound rate: $5868 + E2(m) (agaboot SOUND RATE) */
+    /* HDMI brzina zvuka: $5868 + E2(m) (agaboot SOUND RATE) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFA) == 0x5868) { aga_hdmi_rate_mode((int)((value & 1) | ((value >> 1) & 2))); return 1; }
-    /* $5891 / $5890: HDMI sync on / off - the HDMI frame follows the emulated one (agaboot RTG Image) */
+    /* $5891 / $5890: HDMI sync uključen / isključen - HDMI slika slijedi emuliranu (agaboot RTG Image) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5890) { aga_video_hdmi_sync((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5900) { aga_video_set_zoom((int)(value & 0x7)); aga_video_set_sharp((int)((value >> 3) & 1)); return 1; }
-    /* $592L: the look, after $590N - 0 sharp, 1 smooth, 2 TV (blends across).
-       $57nn / $56nn: the picture right / down by a signed byte of hires pixels
-       / lines. $5931 / $5930: the Position screen on / off (desktop only).
-       All agaboot RTG Image; an older kernel ignores them and keeps $590N's. */
+    /* $592L: izgled, nakon $590N - 0 sharp, 1 glatko, 2 TV (miješa preko ruba).
+       $57nn / $56nn: slika desno / dolje za predznačeni bajt hires piksela
+       / redaka. $5931 / $5930: Position ekran uključen / isključen (samo desktop).
+       Sve agaboot RTG Image; stariji kernel ih ignorira i zadržava vrijednost $590N. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5920) { aga_video_set_look((int)(value & 3)); return 1; }
-    /* $597S: scale, 0 4:3 / 1 integer / 2 fill; $598L: scanlines, 0 off to 4 - agaboot RTG Image */
+    /* $597S: skaliranje, 0 4:3 / 1 cjelobrojno / 2 fill; $598L: scanlines, 0 isključeno do 4 - agaboot RTG Image */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5970) { aga_video_set_scale((int)(value & 3)); return 1; }
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFF02u) == 0x5000u) {
+        aga_video_scan_select((int)((value & 1u) | ((value >> 1) & 0x7eu))); return 1;
+    }
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFF02u) == 0x5300u) {
+        aga_video_scan_value((int)((value & 1u) | ((value >> 1) & 0x7eu))); return 1;
+    }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF8) == 0x5980) { aga_video_set_scanlines((int)(value & 7)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0x5700) { aga_video_set_pos_x((int8_t)(value & 0xFF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0x5600) { aga_video_set_pos_y((int8_t)(value & 0xFF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5930) { aga_video_calibrate((int)(value & 1)); return 1; }
-    /* $5941 / $5940: chip RAM code read past Emu68's software cache from the next game on / off (agaboot CODEDIRECT, A/B) */
+    /* $5941 / $5940: kod u chip RAM-u čitan mimo Emu68ovog softverskog cachea od sljedeće igre uključeno / isključeno (agaboot CODEDIRECT, A/B) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5940) { aga_set_code_direct((int)(value & 1)); return 1; }
-    /* $596N: one timed run of the real bus over that buffer (agaboot BUSTEST) */
+    /* $596N: jedan tempirani prolaz stvarne sabirnice preko tog međuspremnika (agaboot BUSTEST) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5960) { aga_bustest_run((int)(value & 3)); return 1; }
-    /* $5951 / $5950: the next game on the RGB port only, HDMI black / HDMI as usual (agaboot RGBPORT) */
+    /* $5951 / $5950: sljedeća igra samo na RGB portu, HDMI crn / HDMI kao obično (agaboot RGBPORT) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5950) { aga_rgbout_set_hdmi_off((int)(value & 1)); return 1; }
-    /* $5953 / $5952: agaboot's RGB port Position frame on / off; $54nn / $55nn: that picture right / down */
+    /* $5953 / $5952: agabootov RGB port Position frame uključen / isključen; $54nn / $55nn: ta slika desno / dolje */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5952) { aga_rgbout_calibrate((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFE00) == 0x5400) { aga_rgbout_set_offset((int)((value >> 8) & 1), (int8_t)(value & 0xFF)); return 1; }
-    /* $599S: the RGB port picture's size; $59A1 / $59A0: a steady 25 fps, or as many as get through */
+    /* $599S: veličina slike na RGB portu; $59A1 / $59A0: stabilnih 25 fps, ili koliko prođe */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5990) { aga_rgbout_set_size((int)(value & 3)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A0) { aga_rgbout_set_fps25((int)(value & 1)); return 1; }
     /* FRF $59A3/$59A2: DOUBLE/SINGLE physical HAM buffer policy. */
@@ -1078,10 +1486,10 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     /* AGA 1.115: adaptive HAM frame rate; FRF renderer retains dynamic memory allocation. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A8) { aga_rgbout_set_auto((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59AC) { aga_rgbout_set_c32((int)(value & 1)); return 1; }
-    /* $59A5 / $59A4: the RGB port's colours dithered into 4 bits (smooth) or rounded (exact) */
+    /* $59A5 / $59A4: boje RGB porta ditherirane u 4 bita (glatko) ili zaokružene (točno) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A4) { aga_rgbout_set_dither((int)(value & 1)); return 1; }
-    /* RTG Image, 1.110: $59Bn / $59Cn the TV border across / down (0-10%), $59Dn the flicker
-       fixer, $59En scanlines for interlaced screens, $59Fn brightness, $591n PAL / NTSC for the next game */
+    /* RTG Image, 1.110: $59Bn / $59Cn TV border vodoravno / okomito (0-10%), $59Dn flicker
+       fixer, $59En scanlines za interlaced ekrane, $59Fn svjetlina, $591n PAL / NTSC za sljedeću igru */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x59B0) { aga_video_set_border(0, (int)(value & 0xF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x59C0) { aga_video_set_border(1, (int)(value & 0xF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59D0) { aga_flickerfix((int)(value & 1)); return 1; }
@@ -1099,8 +1507,18 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         if (size == 1) aga_diag_cia_value((uint32_t)far, 1, (uint8_t)value);
     }
     if (aga_enabled) {
-        if (far >= 0xDFF000 && far < 0xE00000)
-            return aga_trap_write(far, size, value, value2);
+        if (far >= 0xDFF000 && far < 0xE00000) {
+            int r = aga_trap_write(far, size, value, value2);
+#ifdef FRF_VIRTUAL_AGA
+            if (far <= INTREQ + 1 && far + size > INTREQ && size <= 8) {
+                /* the word that went to INTREQ; a byte is on both halves of the bus */
+                uint16_t w = size == 1 ? (uint16_t)((value & 0xff) * 0x0101u)
+                                       : (uint16_t)(value >> (8 * (far + size - 2 - INTREQ)));
+                if (!(w & 0x8000u) && (w & 0x2008u)) frf_vcia_relatch(w);
+            }
+#endif
+            return r;
+        }
         if (far >= 0xC00000 && far < 0xD80000) {
 #ifdef FRF_VIRTUAL_AGA
 #endif
@@ -1167,7 +1585,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         }
     }
 
-    if (!zorro_disable && far >= 0xe80000 && far <= 0xe8ffff && board[board_idx])
+    if (!globals.zorro_disable && far >= 0xe80000 && far <= 0xe8ffff && board[board_idx])
     {
         if (board[board_idx]->is_z3)
         {
@@ -1253,8 +1671,20 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     if (aga_chip_read(far, size, value, value2)) return 1;   /* no-MMU: chip RAM from chip_va (sandbox, or $5C0N test) */
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
-    if (frf_vcia_read(far, size, value)) return 1;
+    if (frf_vcia_read(far, size, value)) {
+#ifdef FRF_SNAP_DEV_CAPTURE
+        if ((far & 0xf00u) == 0xd00u) frf_snap_os_sample();
+#endif
+        return 1;
+    }
     if (far == 0xDFF1F2 && size == 2) {
+#ifdef FRF_SNAP_DEV_CAPTURE
+        if(frf_snap_query){
+            frf_snap_query=0;
+            *value=frf_snap_status_word(frf_snap_slot_status(),frf_snap_slot_count());
+            return 1;
+        }
+#endif
         *value = (uint64_t)aga_disk_status();
         return 1;
     }
@@ -1279,12 +1709,17 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
     }
     if (aga_enabled) {
         if (far >= 0xDFF000 && far < 0xE00000) {
-            /* A real floppy transfer for the sandbox is over when the real
-               DSKBLK is up: the track comes in before the program looks at
-               INTREQR or DSKBYTR (aga_glue.c, real drives in System wide). */
+            /* Stvarni floppy prijenos za sandbox završen je kad je stvarni
+               DSKBLK aktivan: track stigne prije nego program pogleda
+               INTREQR ili DSKBYTR (aga_glue.c, stvarni pogoni u System wide). */
             if (aga_dskb_pending && ((far & ~1) == INTREQR || (far & ~1) == 0xDFF01A))
                 aga_disk_bridge_poll();
             int r = aga_trap_read(far, size, value, value2);
+#ifdef FRF_VIRTUAL_AGA
+            /* The PowerPC asks for the 68k: PORTS, until powerpc.library's server takes it (MOVEC JITCTRL2 bit 30) */
+            if (__m68k_state && __m68k_state->INTF.PPC && size <= 8 && far <= INTREQR + 1 && far + size > INTREQR + 1)
+                *value |= 0x08ULL << (8 * (far + size - 1 - (INTREQR + 1)));
+#endif
             if ((far & ~1) == INTREQR) {
                 /* CIA interrupts stay REAL in the sandbox: the real Paula
                    raises IPL 2/6 and the 68k takes the exception down the
@@ -1331,7 +1766,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
         return 0;
     }
 
-    if (disable_scsi) {
+    if (globals.scsi_disable) {
         if (far >= 0x00da0000 && far <= 0x00da7fff) {
             if (value) { *value = 0xffffffff; }
             if (value2) { *value2 = 0xffffffff; }
@@ -1377,7 +1812,7 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
         return 1;
     }
 
-    if (!zorro_disable && far >= 0xe80000 && far <= 0xe8ffff && size == 1)
+    if (!globals.zorro_disable && far >= 0xe80000 && far <= 0xe8ffff && size == 1)
     {
         while(board[board_idx] && !board[board_idx]->enabled) {
             board_idx++;
@@ -1516,10 +1951,10 @@ int SYSReadValFromAddr(uint64_t *value, uint64_t *value2, int size, uint64_t far
 
     if (far == VPOSR && size == 2)
     {
-        if (beamcon0_pal_set) {
+        if (globals.beamcon0_pal_set) {
             *value &= 0xef00;
         }
-        else if (beamcon0_pal_clear) {
+        else if (globals.beamcon0_pal_clear) {
             *value |= 0x1000;
         }
     } 
@@ -1537,6 +1972,8 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     {   AGA_TRAP_GUARD();               /* from here on the 68k's v19-v26 are safe (top of file) */
 #ifdef FRF_VIRTUAL_AGA
     if (frf_vcia_write(far, size, value)) return 1;
+    if (frf_virtual_aga_picture_write(far, size, value)) return 1;
+    if (far==0xDFF1F2 && size==2 && (value&0xffffu)==0x5A0Fu) { aga_video_request_rtg_return(); return 1; }
     /* FRF standalone runtime ADF commands must work with aga_mode == 1.
      * Their interception used to be inside if(!aga_mode), unreachable in
      * the bare-metal machine. Only the explicit $ADxx magic is claimed. */
@@ -1581,16 +2018,16 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
         return 1;
     }
     if (far == 0xDFF1E8 && size == 2) { aga_diag_select((uint16_t)value); return 1; }
-    /* agaboot hands over an AllocMem(MEMF_CHIP) buffer for the Paula DMA rings.
-       Only before sandbox entry, so it can never be confused with a game
-       writing sprite 7's pointer once the virtual chipset is live. */
+    /* agaboot predaje AllocMem(MEMF_CHIP) međuspremnik za Paula DMA ringove.
+       Samo prije ulaska u sandbox, pa se nikad ne može zamijeniti s igrom
+       koja piše pokazivač spritea 7 kad virtualni chipset postane živ. */
     if (far == 0xDFF1EA && size == 4 && !aga_sandbox_active) { aga_audio_set_ring((uint32_t)value); return 1; }
-    /* agaboot BUSTEST lends a chip RAM buffer; outside the sandbox only, like the ring */
+    /* agaboot BUSTEST posuđuje chip RAM međuspremnik; samo izvan sandboxa, kao i ring */
     if (far == 0xDFF1EC && size == 4 && !aga_sandbox_active) { aga_bustest_set_buffer((uint32_t)value); return 1; }
-    /* agaboot lends the chip RAM for HAM6 on the RGB port (0 = off); outside the sandbox only, like the ring */
+    /* agaboot posuđuje chip RAM za HAM6 na RGB portu (0 = isključeno); samo izvan sandboxa, kao i ring */
     if (far == 0xDFF1F4 && size == 4 && !aga_sandbox_active) { aga_rgbout_set_block((uint32_t)value); return 1; }
-    /* ...and graphics.library's copinit: in a WHDLoad game the RGB port is black while the OS's own display runs from it.
-       Long and outside the sandbox only: inside it $1F8 is the virtual chipset's window width (agawindow, a word) */
+    /* ...i graphics.libraryin copinit: u WHDLoad igri RGB port je crn dok OS-ov vlastiti prikaz ide s njega.
+       Long i samo izvan sandboxa: unutra je $1F8 širina prozora virtualnog chipseta (agawindow, riječ) */
     if (far == 0xDFF1F8 && size == 4 && !aga_sandbox_active) { aga_rgbout_set_os_list((uint32_t)value); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0B) { aga_program_mode = 0; aga_game_mode = 0; aga_sandbox_enter(); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0C) { aga_program_mode = 0; aga_game_mode = 1; aga_sandbox_enter(); return 1; }
@@ -1606,9 +2043,9 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFF) == 0x5A0F) { aga_sandbox_leave(); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5C00) { aga_redirect_test(value & 0xF); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5D00) { aga_audio_mask(value & 0xF); return 1; }
-    /* $5E00 AGA / $5E01 ECS Denise / $5E03 ECS Denise the user forced: which
-       chipset the next game gets, from the WHDLoad slave's own AGA flag or the
-       user's setting. Sent before the enter word. */
+    /* $5E00 AGA / $5E01 ECS Denise / $5E03 ECS Denise koje je korisnik forsirao: koji
+       chipset dobiva sljedeća igra, iz WHDLoad slaveove vlastite AGA zastavice ili
+       korisnikove postavke. Šalje se prije enter riječi. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5E00 && (value & 3) != 2) { aga_chipset_ecs((int)(value & 3)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5F00) { aga_overlay_idle = value & 1; aga_video_overlay_enable((value >> 1) & 1); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0xAD00) { aga_disk_command(value & 0xFF); return 1; }
@@ -1616,55 +2053,61 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
        sharp scaling (bit 3) - agaboot ZOOM */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5800) { aga_blit_mode((int)(value & 3)); return 1; }   /* agaboot BLITTIMING */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5810) { aga_beam_mode = (int)(value & 3); return 1; }   /* agaboot BEAM */
-    /* $5821 / $5820: the emulated chipset's sound on HDMI as well, on / off (agaboot SOUND, aga_hdmi.c) */
-    if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5820) { aga_hdmi_enable((int)(value & 1)); return 1; }
-    /* $5830 off / $5831 A500 / $5834 A1200: the filters on HDMI sound (agaboot SOUND FILTER, aga_hdmi_filter.h).
-       Bits 1 and 15 stay clear: a kernel without this line stores the word as the core's aga_ctrl,
-       where those two mean "windowed" and "use the register" */
+    /* $5821 / $5820: zvuk emuliranog chipseta i na HDMI-ju, uključen / isključen (agaboot SOUND, aga_hdmi.c) */
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5820) { aga_hdmi_enable((int)(value & 1)); return 1; } if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5824) { aga_hdmi_wb_other((int)(value & 1)); return 1; }
+    /* $5830 isključeno / $5831 A500 / $5834 A1200: filteri na HDMI zvuku (agaboot SOUND FILTER, aga_hdmi_filter.h).
+       Bitovi 1 i 15 ostaju čisti: kernel bez ovog retka sprema riječ kao jezgrin aga_ctrl,
+       gdje ta dva znače "windowed" i "koristi registar" */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF8) == 0x5830 && ((value & 7) <= 1 || (value & 7) == 4)) { aga_hdmi_filter((value & 4) ? 2 : (int)(value & 1)); return 1; }
-    /* the Sound window's mix: $5840 + n HDMI volume, $5850 + n stereo width, n = bit 0 | bits 2-3 >> 1
-       (bit 1 clear, as above); $5860 / $5861 left and right as they are / swapped */
+    /* mix u Sound prozoru: $5840 + n HDMI glasnoća, $5850 + n stereo širina, n = bit 0 | bitovi 2-3 >> 1
+       (bit 1 čist, kao gore); $5860 / $5861 lijevi i desni kako jesu / zamijenjeni */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5840) { aga_hdmi_volume((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5850) { aga_audio_stereo((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5860) { aga_audio_swap((int)(value & 1)); return 1; }
-    /* the custom crop (arm/aga_crop.h, agaboot RTG Image - Crop...): $58C0 + E5(d) five bits of an edge,
-       $5870 + E3(s) it into edge s & 3 of PAL (s < 4) or NTSC, $5880 + E3(s) the crop screen with that
-       edge marked; bits 1 and 15 clear, as above */
+    /* custom crop (arm/aga_crop.h, agaboot RTG Image - Crop...): $58C0 + E5(d) pet bitova jednog ruba,
+       $5870 + E3(s) to u rub s & 3 PAL-a (s < 4) ili NTSC-a, $5880 + E3(s) crop ekran s tim
+       rubom označenim; bitovi 1 i 15 čisti, kao gore */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFC2) == 0x58C0) { aga_video_cut_data((int)((value & 1) | ((value >> 1) & 0x1E))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5870) { aga_video_cut_store((int)((value & 1) | ((value >> 1) & 6))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF2) == 0x5880) { aga_video_crop_screen((int)((value & 1) | ((value >> 1) & 6))); return 1; }
-    /* AHI (aga-hdmi.audio): $58A0 + E4(n) four more bits of its ring's address, n = bit 0 | bits 2-4 >> 1
-       (bit 1 clear, as above); $5895 the ring from that address on, $5894 off */
+    /* AHI (aga-hdmi.audio): $58A0 + E4(n) još četiri bita adrese njegovog ringa, n = bit 0 | bitovi 2-4 >> 1
+       (bit 1 čist, kao gore); $5895 ring od te adrese nadalje, $5894 isključen */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFE2) == 0x58A0) { aga_hdmi_ahi_nibble((int)((value & 1) | ((value >> 1) & 0xE))); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5894) { aga_hdmi_ahi((int)(value & 1)); return 1; }
     /* Paula on HDMI: $5899 band-limited, $5898 classic (agaboot SOUND PAULA) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5898) { aga_hdmi_paula((int)(value & 1)); return 1; }
-    /* HDMI sound rate: $5868 + E2(m) (agaboot SOUND RATE) */
+    /* HDMI brzina zvuka: $5868 + E2(m) (agaboot SOUND RATE) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFA) == 0x5868) { aga_hdmi_rate_mode((int)((value & 1) | ((value >> 1) & 2))); return 1; }
-    /* $5891 / $5890: HDMI sync on / off - the HDMI frame follows the emulated one (agaboot RTG Image) */
+    /* $5891 / $5890: HDMI sync uključen / isključen - HDMI slika slijedi emuliranu (agaboot RTG Image) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5890) { aga_video_hdmi_sync((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x5900) { aga_video_set_zoom((int)(value & 0x7)); aga_video_set_sharp((int)((value >> 3) & 1)); return 1; }
-    /* $592L: the look, after $590N - 0 sharp, 1 smooth, 2 TV (blends across).
-       $57nn / $56nn: the picture right / down by a signed byte of hires pixels
-       / lines. $5931 / $5930: the Position screen on / off (desktop only).
-       All agaboot RTG Image; an older kernel ignores them and keeps $590N's. */
+    /* $592L: izgled, nakon $590N - 0 sharp, 1 glatko, 2 TV (miješa preko ruba).
+       $57nn / $56nn: slika desno / dolje za predznačeni bajt hires piksela
+       / redaka. $5931 / $5930: Position ekran uključen / isključen (samo desktop).
+       Sve agaboot RTG Image; stariji kernel ih ignorira i zadržava vrijednost $590N. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5920) { aga_video_set_look((int)(value & 3)); return 1; }
-    /* $597S: scale, 0 4:3 / 1 integer / 2 fill; $598L: scanlines, 0 off to 4 - agaboot RTG Image */
+    /* $597S: skaliranje, 0 4:3 / 1 cjelobrojno / 2 fill; $598L: scanlines, 0 isključeno do 4 - agaboot RTG Image */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5970) { aga_video_set_scale((int)(value & 3)); return 1; }
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFF02u) == 0x5000u) {
+        aga_video_scan_select((int)((value & 1u) | ((value >> 1) & 0x7eu))); return 1;
+    }
+    if (far == 0xDFF1F2 && size == 2 && (value & 0xFF02u) == 0x5300u) {
+        aga_video_scan_value((int)((value & 1u) | ((value >> 1) & 0x7eu))); return 1;
+    }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF8) == 0x5980) { aga_video_set_scanlines((int)(value & 7)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0x5700) { aga_video_set_pos_x((int8_t)(value & 0xFF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFF00) == 0x5600) { aga_video_set_pos_y((int8_t)(value & 0xFF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5930) { aga_video_calibrate((int)(value & 1)); return 1; }
-    /* $5941 / $5940: chip RAM code read past Emu68's software cache from the next game on / off (agaboot CODEDIRECT, A/B) */
+    /* $5941 / $5940: kod u chip RAM-u čitan mimo Emu68ovog softverskog cachea od sljedeće igre uključeno / isključeno (agaboot CODEDIRECT, A/B) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5940) { aga_set_code_direct((int)(value & 1)); return 1; }
-    /* $596N: one timed run of the real bus over that buffer (agaboot BUSTEST) */
+    /* $596N: jedan tempirani prolaz stvarne sabirnice preko tog međuspremnika (agaboot BUSTEST) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5960) { aga_bustest_run((int)(value & 3)); return 1; }
-    /* $5951 / $5950: the next game on the RGB port only, HDMI black / HDMI as usual (agaboot RGBPORT) */
+    /* $5951 / $5950: sljedeća igra samo na RGB portu, HDMI crn / HDMI kao obično (agaboot RGBPORT) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5950) { aga_rgbout_set_hdmi_off((int)(value & 1)); return 1; }
-    /* $5953 / $5952: agaboot's RGB port Position frame on / off; $54nn / $55nn: that picture right / down */
+    /* $5953 / $5952: agabootov RGB port Position frame uključen / isključen; $54nn / $55nn: ta slika desno / dolje */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x5952) { aga_rgbout_calibrate((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFE00) == 0x5400) { aga_rgbout_set_offset((int)((value >> 8) & 1), (int8_t)(value & 0xFF)); return 1; }
-    /* $599S: the RGB port picture's size; $59A1 / $59A0: a steady 25 fps, or as many as get through */
+    /* $599S: veličina slike na RGB portu; $59A1 / $59A0: stabilnih 25 fps, ili koliko prođe */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFC) == 0x5990) { aga_rgbout_set_size((int)(value & 3)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A0) { aga_rgbout_set_fps25((int)(value & 1)); return 1; }
     /* FRF $59A3/$59A2: DOUBLE/SINGLE physical HAM buffer policy. */
@@ -1672,10 +2115,10 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     /* AGA 1.115: adaptive HAM frame rate; FRF renderer retains dynamic memory allocation. */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A8) { aga_rgbout_set_auto((int)(value & 1)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59AC) { aga_rgbout_set_c32((int)(value & 1)); return 1; }
-    /* $59A5 / $59A4: the RGB port's colours dithered into 4 bits (smooth) or rounded (exact) */
+    /* $59A5 / $59A4: boje RGB porta ditherirane u 4 bita (glatko) ili zaokružene (točno) */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59A4) { aga_rgbout_set_dither((int)(value & 1)); return 1; }
-    /* RTG Image, 1.110: $59Bn / $59Cn the TV border across / down (0-10%), $59Dn the flicker
-       fixer, $59En scanlines for interlaced screens, $59Fn brightness, $591n PAL / NTSC for the next game */
+    /* RTG Image, 1.110: $59Bn / $59Cn TV border vodoravno / okomito (0-10%), $59Dn flicker
+       fixer, $59En scanlines za interlaced ekrane, $59Fn svjetlina, $591n PAL / NTSC za sljedeću igru */
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x59B0) { aga_video_set_border(0, (int)(value & 0xF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFF0) == 0x59C0) { aga_video_set_border(1, (int)(value & 0xF)); return 1; }
     if (far == 0xDFF1F2 && size == 2 && (value & 0xFFFE) == 0x59D0) { aga_flickerfix((int)(value & 1)); return 1; }
@@ -1774,7 +2217,7 @@ int SYSValidateUnit(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64_t spsr,
     uintptr_t unit_far = corrected_far & ~0x0000001000000000;   // Clear the executable region bit
 
     /* Adjust far of the M68KTranslationUnit */
-    unit_far = unit_far - __builtin_offsetof(struct M68KTranslationUnit, mt_ARMCode);
+    unit_far = unit_far - __builtin_offsetof(struct M68KTranslationUnit, mt_HostCode);
 
     unit = (void*)unit_far;
 
@@ -1785,7 +2228,7 @@ int SYSValidateUnit(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64_t spsr,
 
     if (unit)
     {
-        unit->mt_ARMEntryPoint = (void*)corrected_far;
+        unit->mt_HostEntryPoint = (void*)corrected_far;
         elr = corrected_far;
         __asm__ volatile("msr ELR_EL1, %0"::"r"(elr));
         return 1;
@@ -1797,7 +2240,7 @@ int SYSValidateUnit(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64_t spsr,
         if (unit)
         {
             // Put simple return function to elr
-            __asm__ volatile("msr ELR_EL1, %0"::"r"(unit->mt_ARMEntryPoint));
+            __asm__ volatile("msr ELR_EL1, %0"::"r"(unit->mt_HostEntryPoint));
 
             // Avoid short loop path by invalidating the "last m68k PC" counter. That should trigger full search and translation
             __asm__ volatile("mov "CTX_LAST_PC_ASM", %w0"::"r"(0xffffffff));
@@ -1812,70 +2255,38 @@ uint32_t get_fpn_as_single(int fpn) {
     uint32_t ret = 0;
 
     switch (fpn) {
-        case 0:
-            __asm__ volatile("mov %w0, v0.s[0]":"=r"(ret));
-            break;
-
-        case 1:
-            __asm__ volatile("mov %w0, v1.s[0]":"=r"(ret));
-            break;
-
-        case 2:
-            __asm__ volatile("mov %w0, v2.s[0]":"=r"(ret));
-            break;
-
-        case 3:
-            __asm__ volatile("mov %w0, v3.s[0]":"=r"(ret));
-            break;
-
-        case 4:
-            __asm__ volatile("mov %w0, v4.s[0]":"=r"(ret));
-            break;
-
-        case 5:
-            __asm__ volatile("mov %w0, v5.s[0]":"=r"(ret));
-            break;
-
-        case 6:
-            __asm__ volatile("mov %w0, v6.s[0]":"=r"(ret));
-            break;
-
-        case 7:
-            __asm__ volatile("mov %w0, v7.s[0]":"=r"(ret));
-            break;
-
-        case 8:
-            __asm__ volatile("mov %w0, v8.s[0]":"=r"(ret));
-            break;
-
-        case 9:
-            __asm__ volatile("mov %w0, v9.s[0]":"=r"(ret));
-            break;
-
-        case 10:
-            __asm__ volatile("mov %w0, v10.s[0]":"=r"(ret));
-            break;
-
-        case 11:
-            __asm__ volatile("mov %w0, v11.s[0]":"=r"(ret));
-            break;
-
-        case 12:
-            __asm__ volatile("mov %w0, v12.s[0]":"=r"(ret));
-            break;
-
-        case 13:
-            __asm__ volatile("mov %w0, v13.s[0]":"=r"(ret));
-            break;
-
-        case 14:
-            __asm__ volatile("mov %w0, v14.s[0]":"=r"(ret));
-            break;
-
-        case 15:
-            __asm__ volatile("mov %w0, v15.s[0]":"=r"(ret));
-            break;
-
+        case 0:  __asm__ volatile("mov %w0,  v0.s[0]":"=r"(ret));   break;
+        case 1:  __asm__ volatile("mov %w0,  v1.s[0]":"=r"(ret));   break;
+        case 2:  __asm__ volatile("mov %w0,  v2.s[0]":"=r"(ret));   break;
+        case 3:  __asm__ volatile("mov %w0,  v3.s[0]":"=r"(ret));   break;
+        case 4:  __asm__ volatile("mov %w0,  v4.s[0]":"=r"(ret));   break;
+        case 5:  __asm__ volatile("mov %w0,  v5.s[0]":"=r"(ret));   break;
+        case 6:  __asm__ volatile("mov %w0,  v6.s[0]":"=r"(ret));   break;
+        case 7:  __asm__ volatile("mov %w0,  v7.s[0]":"=r"(ret));   break;
+        case 8:  __asm__ volatile("mov %w0,  v8.s[0]":"=r"(ret));   break;
+        case 9:  __asm__ volatile("mov %w0,  v9.s[0]":"=r"(ret));   break;
+        case 10: __asm__ volatile("mov %w0, v10.s[0]":"=r"(ret));   break;
+        case 11: __asm__ volatile("mov %w0, v11.s[0]":"=r"(ret));   break;
+        case 12: __asm__ volatile("mov %w0, v12.s[0]":"=r"(ret));   break;
+        case 13: __asm__ volatile("mov %w0, v13.s[0]":"=r"(ret));   break;
+        case 14: __asm__ volatile("mov %w0, v14.s[0]":"=r"(ret));   break;
+        case 15: __asm__ volatile("mov %w0, v15.s[0]":"=r"(ret));   break;
+        case 16: __asm__ volatile("mov %w0, v16.s[0]":"=r"(ret));   break;
+        case 17: __asm__ volatile("mov %w0, v17.s[0]":"=r"(ret));   break;
+        case 18: __asm__ volatile("mov %w0, v18.s[0]":"=r"(ret));   break;
+        case 19: __asm__ volatile("mov %w0, v19.s[0]":"=r"(ret));   break;
+        case 20: __asm__ volatile("mov %w0, v20.s[0]":"=r"(ret));   break;
+        case 21: __asm__ volatile("mov %w0, v21.s[0]":"=r"(ret));   break;
+        case 22: __asm__ volatile("mov %w0, v22.s[0]":"=r"(ret));   break;
+        case 23: __asm__ volatile("mov %w0, v23.s[0]":"=r"(ret));   break;
+        case 24: __asm__ volatile("mov %w0, v24.s[0]":"=r"(ret));   break;
+        case 25: __asm__ volatile("mov %w0, v25.s[0]":"=r"(ret));   break;
+        case 26: __asm__ volatile("mov %w0, v26.s[0]":"=r"(ret));   break;
+        case 27: __asm__ volatile("mov %w0, v27.s[0]":"=r"(ret));   break;
+        case 28: __asm__ volatile("mov %w0, v28.s[0]":"=r"(ret));   break;
+        case 29: __asm__ volatile("mov %w0, v29.s[0]":"=r"(ret));   break;
+        case 30: __asm__ volatile("mov %w0, v30.s[0]":"=r"(ret));   break;
+        case 31: __asm__ volatile("mov %w0, v31.s[0]":"=r"(ret));   break;
         default:
             break;
     }
@@ -1887,69 +2298,38 @@ uint64_t get_fpn_as_double(int fpn) {
     uint64_t ret = 0;
 
     switch (fpn) {
-        case 0:
-            __asm__ volatile("mov %0, v0.d[0]":"=r"(ret));
-            break;
-
-        case 1:
-            __asm__ volatile("mov %0, v1.d[0]":"=r"(ret));
-            break;
-
-        case 2:
-            __asm__ volatile("mov %0, v2.d[0]":"=r"(ret));
-            break;
-
-        case 3:
-            __asm__ volatile("mov %0, v3.d[0]":"=r"(ret));
-            break;
-
-        case 4:
-            __asm__ volatile("mov %0, v4.d[0]":"=r"(ret));
-            break;
-
-        case 5:
-            __asm__ volatile("mov %0, v5.d[0]":"=r"(ret));
-            break;
-
-        case 6:
-            __asm__ volatile("mov %0, v6.d[0]":"=r"(ret));
-            break;
-
-        case 7:
-            __asm__ volatile("mov %0, v7.d[0]":"=r"(ret));
-            break;
-
-        case 8:
-            __asm__ volatile("mov %0, v8.d[0]":"=r"(ret));
-            break;
-
-        case 9:
-            __asm__ volatile("mov %0, v9.d[0]":"=r"(ret));
-            break;
-
-        case 10:
-            __asm__ volatile("mov %0, v10.d[0]":"=r"(ret));
-            break;
-
-        case 11:
-            __asm__ volatile("mov %0, v11.d[0]":"=r"(ret));
-            break;
-
-        case 12:
-            __asm__ volatile("mov %0, v12.d[0]":"=r"(ret));
-            break;
-
-        case 13:
-            __asm__ volatile("mov %0, v13.d[0]":"=r"(ret));
-            break;
-
-        case 14:
-            __asm__ volatile("mov %0, v14.d[0]":"=r"(ret));
-            break;
-
-        case 15:
-            __asm__ volatile("mov %0, v15.d[0]":"=r"(ret));
-            break;
+        case 0:  __asm__ volatile("mov %0,  v0.d[0]":"=r"(ret));    break;
+        case 1:  __asm__ volatile("mov %0,  v1.d[0]":"=r"(ret));    break;
+        case 2:  __asm__ volatile("mov %0,  v2.d[0]":"=r"(ret));    break;
+        case 3:  __asm__ volatile("mov %0,  v3.d[0]":"=r"(ret));    break;
+        case 4:  __asm__ volatile("mov %0,  v4.d[0]":"=r"(ret));    break;
+        case 5:  __asm__ volatile("mov %0,  v5.d[0]":"=r"(ret));    break;
+        case 6:  __asm__ volatile("mov %0,  v6.d[0]":"=r"(ret));    break;
+        case 7:  __asm__ volatile("mov %0,  v7.d[0]":"=r"(ret));    break;
+        case 8:  __asm__ volatile("mov %0,  v8.d[0]":"=r"(ret));    break;
+        case 9:  __asm__ volatile("mov %0,  v9.d[0]":"=r"(ret));    break;
+        case 10: __asm__ volatile("mov %0, v10.d[0]":"=r"(ret));    break;
+        case 11: __asm__ volatile("mov %0, v11.d[0]":"=r"(ret));    break;
+        case 12: __asm__ volatile("mov %0, v12.d[0]":"=r"(ret));    break;
+        case 13: __asm__ volatile("mov %0, v13.d[0]":"=r"(ret));    break;
+        case 14: __asm__ volatile("mov %0, v14.d[0]":"=r"(ret));    break;
+        case 15: __asm__ volatile("mov %0, v15.d[0]":"=r"(ret));    break;
+        case 16: __asm__ volatile("mov %0, v16.d[0]":"=r"(ret));    break;
+        case 17: __asm__ volatile("mov %0, v17.d[0]":"=r"(ret));    break;
+        case 18: __asm__ volatile("mov %0, v18.d[0]":"=r"(ret));    break;
+        case 19: __asm__ volatile("mov %0, v19.d[0]":"=r"(ret));    break;
+        case 20: __asm__ volatile("mov %0, v20.d[0]":"=r"(ret));    break;
+        case 21: __asm__ volatile("mov %0, v21.d[0]":"=r"(ret));    break;
+        case 22: __asm__ volatile("mov %0, v22.d[0]":"=r"(ret));    break;
+        case 23: __asm__ volatile("mov %0, v23.d[0]":"=r"(ret));    break;
+        case 24: __asm__ volatile("mov %0, v24.d[0]":"=r"(ret));    break;
+        case 25: __asm__ volatile("mov %0, v25.d[0]":"=r"(ret));    break;
+        case 26: __asm__ volatile("mov %0, v26.d[0]":"=r"(ret));    break;
+        case 27: __asm__ volatile("mov %0, v27.d[0]":"=r"(ret));    break;
+        case 28: __asm__ volatile("mov %0, v28.d[0]":"=r"(ret));    break;
+        case 29: __asm__ volatile("mov %0, v29.d[0]":"=r"(ret));    break;
+        case 30: __asm__ volatile("mov %0, v30.d[0]":"=r"(ret));    break;
+        case 31: __asm__ volatile("mov %0, v31.d[0]":"=r"(ret));    break;
 
         default:
             break;
@@ -1961,70 +2341,38 @@ uint64_t get_fpn_as_double(int fpn) {
 void set_fpn_as_single(int fpn, uint32_t value) {
 
     switch (fpn) {
-        case 0:
-            __asm__ volatile("mov v0.s[0], %w0"::"r"(value));
-            break;
-
-        case 1:
-            __asm__ volatile("mov v1.s[0], %w0"::"r"(value));
-            break;
-
-        case 2:
-            __asm__ volatile("mov v2.s[0], %w0"::"r"(value));
-            break;
-
-        case 3:
-            __asm__ volatile("mov v3.s[0], %w0"::"r"(value));
-            break;
-
-        case 4:
-            __asm__ volatile("mov v4.s[0], %w0"::"r"(value));
-            break;
-
-        case 5:
-            __asm__ volatile("mov v5.s[0], %w0"::"r"(value));
-            break;
-
-        case 6:
-            __asm__ volatile("mov v6.s[0], %w0"::"r"(value));
-            break;
-
-        case 7:
-            __asm__ volatile("mov v7.s[0], %w0"::"r"(value));
-            break;
-
-        case 8:
-            __asm__ volatile("mov v8.s[0], %w0"::"r"(value));
-            break;
-
-        case 9:
-            __asm__ volatile("mov v9.s[0], %w0"::"r"(value));
-            break;
-
-        case 10:
-            __asm__ volatile("mov v10.s[0], %w0"::"r"(value));
-            break;
-
-        case 11:
-            __asm__ volatile("mov v11.s[0], %w0"::"r"(value));
-            break;
-
-        case 12:
-            __asm__ volatile("mov v12.s[0], %w0"::"r"(value));
-            break;
-
-        case 13:
-            __asm__ volatile("mov v13.s[0], %w0"::"r"(value));
-            break;
-
-        case 14:
-            __asm__ volatile("mov v14.s[0], %w0"::"r"(value));
-            break;
-
-        case 15:
-            __asm__ volatile("mov v15.s[0], %w0"::"r"(value));
-            break;
-
+        case 0:  __asm__ volatile("mov  v0.s[0], %w0"::"r"(value)); break;
+        case 1:  __asm__ volatile("mov  v1.s[0], %w0"::"r"(value)); break;
+        case 2:  __asm__ volatile("mov  v2.s[0], %w0"::"r"(value)); break;
+        case 3:  __asm__ volatile("mov  v3.s[0], %w0"::"r"(value)); break;
+        case 4:  __asm__ volatile("mov  v4.s[0], %w0"::"r"(value)); break;
+        case 5:  __asm__ volatile("mov  v5.s[0], %w0"::"r"(value)); break;
+        case 6:  __asm__ volatile("mov  v6.s[0], %w0"::"r"(value)); break;
+        case 7:  __asm__ volatile("mov  v7.s[0], %w0"::"r"(value)); break;
+        case 8:  __asm__ volatile("mov  v8.s[0], %w0"::"r"(value)); break;
+        case 9:  __asm__ volatile("mov  v9.s[0], %w0"::"r"(value)); break;
+        case 10: __asm__ volatile("mov v10.s[0], %w0"::"r"(value)); break;
+        case 11: __asm__ volatile("mov v11.s[0], %w0"::"r"(value)); break;
+        case 12: __asm__ volatile("mov v12.s[0], %w0"::"r"(value)); break;
+        case 13: __asm__ volatile("mov v13.s[0], %w0"::"r"(value)); break;
+        case 14: __asm__ volatile("mov v14.s[0], %w0"::"r"(value)); break;
+        case 15: __asm__ volatile("mov v15.s[0], %w0"::"r"(value)); break;
+        case 16: __asm__ volatile("mov v16.s[0], %w0"::"r"(value)); break;
+        case 17: __asm__ volatile("mov v17.s[0], %w0"::"r"(value)); break;
+        case 18: __asm__ volatile("mov v18.s[0], %w0"::"r"(value)); break;
+        case 19: __asm__ volatile("mov v19.s[0], %w0"::"r"(value)); break;
+        case 20: __asm__ volatile("mov v20.s[0], %w0"::"r"(value)); break;
+        case 21: __asm__ volatile("mov v21.s[0], %w0"::"r"(value)); break;
+        case 22: __asm__ volatile("mov v22.s[0], %w0"::"r"(value)); break;
+        case 23: __asm__ volatile("mov v23.s[0], %w0"::"r"(value)); break;
+        case 24: __asm__ volatile("mov v24.s[0], %w0"::"r"(value)); break;
+        case 25: __asm__ volatile("mov v25.s[0], %w0"::"r"(value)); break;
+        case 26: __asm__ volatile("mov v26.s[0], %w0"::"r"(value)); break;
+        case 27: __asm__ volatile("mov v27.s[0], %w0"::"r"(value)); break;
+        case 28: __asm__ volatile("mov v28.s[0], %w0"::"r"(value)); break;
+        case 29: __asm__ volatile("mov v29.s[0], %w0"::"r"(value)); break;
+        case 30: __asm__ volatile("mov v30.s[0], %w0"::"r"(value)); break;
+        case 31: __asm__ volatile("mov v31.s[0], %w0"::"r"(value)); break;
         default:
             break;
     }
@@ -2033,70 +2381,38 @@ void set_fpn_as_single(int fpn, uint32_t value) {
 void set_fpn_as_double(int fpn, uint64_t value) {
 
     switch (fpn) {
-        case 0:
-            __asm__ volatile("mov v0.d[0], %0"::"r"(value));
-            break;
-
-        case 1:
-            __asm__ volatile("mov v1.d[0], %0"::"r"(value));
-            break;
-
-        case 2:
-            __asm__ volatile("mov v2.d[0], %0"::"r"(value));
-            break;
-
-        case 3:
-            __asm__ volatile("mov v3.d[0], %0"::"r"(value));
-            break;
-
-        case 4:
-            __asm__ volatile("mov v4.d[0], %0"::"r"(value));
-            break;
-
-        case 5:
-            __asm__ volatile("mov v5.d[0], %0"::"r"(value));
-            break;
-
-        case 6:
-            __asm__ volatile("mov v6.d[0], %0"::"r"(value));
-            break;
-
-        case 7:
-            __asm__ volatile("mov v7.d[0], %0"::"r"(value));
-            break;
-
-        case 8:
-            __asm__ volatile("mov v8.d[0], %0"::"r"(value));
-            break;
-
-        case 9:
-            __asm__ volatile("mov v9.d[0], %0"::"r"(value));
-            break;
-
-        case 10:
-            __asm__ volatile("mov v10.d[0], %0"::"r"(value));
-            break;
-
-        case 11:
-            __asm__ volatile("mov v11.d[0], %0"::"r"(value));
-            break;
-
-        case 12:
-            __asm__ volatile("mov v12.d[0], %0"::"r"(value));
-            break;
-
-        case 13:
-            __asm__ volatile("mov v13.d[0], %0"::"r"(value));
-            break;
-
-        case 14:
-            __asm__ volatile("mov v14.d[0], %0"::"r"(value));
-            break;
-
-        case 15:
-            __asm__ volatile("mov v15.d[0], %0"::"r"(value));
-            break;
-
+        case 0:  __asm__ volatile("mov  v0.d[0], %0"::"r"(value));  break;
+        case 1:  __asm__ volatile("mov  v1.d[0], %0"::"r"(value));  break;
+        case 2:  __asm__ volatile("mov  v2.d[0], %0"::"r"(value));  break;
+        case 3:  __asm__ volatile("mov  v3.d[0], %0"::"r"(value));  break;
+        case 4:  __asm__ volatile("mov  v4.d[0], %0"::"r"(value));  break;
+        case 5:  __asm__ volatile("mov  v5.d[0], %0"::"r"(value));  break;
+        case 6:  __asm__ volatile("mov  v6.d[0], %0"::"r"(value));  break;
+        case 7:  __asm__ volatile("mov  v7.d[0], %0"::"r"(value));  break;
+        case 8:  __asm__ volatile("mov  v8.d[0], %0"::"r"(value));  break;
+        case 9:  __asm__ volatile("mov  v9.d[0], %0"::"r"(value));  break;
+        case 10: __asm__ volatile("mov v10.d[0], %0"::"r"(value));  break;
+        case 11: __asm__ volatile("mov v11.d[0], %0"::"r"(value));  break;
+        case 12: __asm__ volatile("mov v12.d[0], %0"::"r"(value));  break;
+        case 13: __asm__ volatile("mov v13.d[0], %0"::"r"(value));  break;
+        case 14: __asm__ volatile("mov v14.d[0], %0"::"r"(value));  break;
+        case 15: __asm__ volatile("mov v15.d[0], %0"::"r"(value));  break;
+        case 16: __asm__ volatile("mov v16.d[0], %0"::"r"(value));  break;
+        case 17: __asm__ volatile("mov v17.d[0], %0"::"r"(value));  break;
+        case 18: __asm__ volatile("mov v18.d[0], %0"::"r"(value));  break;
+        case 19: __asm__ volatile("mov v19.d[0], %0"::"r"(value));  break;
+        case 20: __asm__ volatile("mov v20.d[0], %0"::"r"(value));  break;
+        case 21: __asm__ volatile("mov v21.d[0], %0"::"r"(value));  break;
+        case 22: __asm__ volatile("mov v22.d[0], %0"::"r"(value));  break;
+        case 23: __asm__ volatile("mov v23.d[0], %0"::"r"(value));  break;
+        case 24: __asm__ volatile("mov v24.d[0], %0"::"r"(value));  break;
+        case 25: __asm__ volatile("mov v25.d[0], %0"::"r"(value));  break;
+        case 26: __asm__ volatile("mov v26.d[0], %0"::"r"(value));  break;
+        case 27: __asm__ volatile("mov v27.d[0], %0"::"r"(value));  break;
+        case 28: __asm__ volatile("mov v28.d[0], %0"::"r"(value));  break;
+        case 29: __asm__ volatile("mov v29.d[0], %0"::"r"(value));  break;
+        case 30: __asm__ volatile("mov v30.d[0], %0"::"r"(value));  break;
+        case 31: __asm__ volatile("mov v31.d[0], %0"::"r"(value));  break;
         default:
             break;
     }
@@ -2699,7 +3015,7 @@ int SYSPageFaultReadHandler(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64
         }
     }
     /* FLDD post-index */
-    else if ((opcode & 0xfee00c00) == 0xbc400c00)
+    else if ((opcode & 0xfee00c00) == 0xfc400c00)
     {
         int16_t offset = ((int16_t)(opcode >> 5)) >> 7;
         uint64_t ptr = SYSGetValueFromReg((opcode >> 5) & 31, ctx);
@@ -2789,7 +3105,7 @@ int SYSPageFaultReadHandler(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64
         SYSPutValueToReg(ptr + offset, (opcode >> 5) & 31, ctx);
     }
     /* LDPSW */
-    if ((opcode & 0xffc00000) == 0x69400000)
+    else if ((opcode & 0xffc00000) == 0x69400000)
     {
         size = 4;
         
@@ -2945,7 +3261,7 @@ int SYSPageFaultReadHandler(uint32_t vector, uint64_t *ctx, uint64_t elr, uint64
         }
     }
     /* LDXR register - no exclusive in this case!!! But m68k bus does not support it anyway */
-    else if ((opcode & 0x3ffffc00) == 0x085f7c00)
+    else if ((opcode & 0x3fff7c00) == 0x085f7c00)
     {
         uint64_t tmp = 0;
         handled = SYSReadValFromAddr(&tmp, NULL, size, far);
@@ -3385,13 +3701,15 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
         kprintf("[JIT:SYS] Failed instruction: %08x\n", LE32(*(uint32_t*)elr));
         uint32_t *ptr = (uint32_t *)elr;
         
-        disasm_open();
+        /* disasm_open: gone in 26.0 */
 
         for (int i=-4; i < 5; i++) {
             kprintf("[JIT:SYS] %08x\n", LE32(ptr[i]));
         }
 
+#ifdef EMU68_ENABLE_DISASM
         disasm_print_arm_only(ptr);
+#endif
 
         for (int i=0; i < 16; i++)
         {
@@ -3413,8 +3731,12 @@ void IRQHandler(uint32_t , uint64_t *)
    
     cpu_id &= 3;
 
-    /* Core 3 received IRQ */
+    /* The core of the PowerPC JIT received IRQ (start.c, PPC_CORE) */
+#ifdef FRF_VIRTUAL_AGA
+    if (cpu_id == 2) {
+#else
     if (cpu_id == 3) {
+#endif
         uint64_t tmp;
         uint32_t id = 0;
 

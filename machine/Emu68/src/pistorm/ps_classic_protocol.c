@@ -9,7 +9,7 @@
 #define PS_PROTOCOL_IMPL
 
 #include <stdint.h>
-
+#include <emu68/stats.h>
 #include "config.h"
 #include "support.h"
 #include "tlsf.h"
@@ -17,6 +17,7 @@
 #include "M68k.h"
 #include "cache.h"
 #include "intc.h"
+#include "globals.h"
 
 volatile unsigned int *gpio;
 volatile unsigned int *gpclk;
@@ -44,11 +45,11 @@ uint32_t CLEAR_BITS = 0;
 #define CHIPSET_DELAY PISTORM_CHIPSET_DELAY
 #define CIA_DELAY     PISTORM_CIA_DELAY
 
-/* Forward declarations. Several primitives are defined further down but are
-   called from functions above them. They must resolve to the raw *_int or
-   *_nolock forms, never to the locking wrappers at the bottom of the file:
-   ps_bus_lock is not recursive, so a wrapper called from under the lock
-   spins forever. See the note above ps_bus_lock. */
+/* Forward deklaracije. Nekoliko primitiva definirano je niže, ali ih
+   pozivaju funkcije iznad njih. Moraju se razriješiti na sirove *_int ili
+   *_nolock oblike, nikad na locking wrappere na dnu filea:
+   ps_bus_lock nije rekurzivan, pa wrapper pozvan ispod locka
+   vrti se zauvijek. Vidi napomenu iznad ps_bus_lock. */
 unsigned int ps_read_8_int(unsigned int address);
 unsigned int ps_read_16_int(unsigned int address);
 unsigned int ps_read_32_int(unsigned int address);
@@ -808,8 +809,13 @@ extern int board_idx;
 extern uint32_t overlay;
 volatile int ignore_reset = 0;
 
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
+
 void ps_pulse_reset()
 {
+    PPC_PauseForReset();
+
     /* Wait until RESET line is free */
     while ((LE32(*(gpio + 13)) & (1 << PIN_RESET)) == 0) {
         asm volatile("yield");
@@ -827,6 +833,8 @@ void ps_pulse_reset()
 
     usleep(10000);
     ignore_reset = 0;
+
+    PPC_ResumeAfterReset();
 }
 
 void ps_send_reset()
@@ -886,12 +894,15 @@ void ps_housekeeper()
 
     for(;;) {
 #ifdef AGA_PISTORM
-        /* AGA-PISTORM: the audio ring's bus writes, one group per visit, so
-           the chipset core never waits on the PiStorm bus (see aga_audio.c) */
+        /* AGA-STORM: bus upisi audio ringa, jedna grupa po posjetu, pa
+           chipset jezgra nikad ne čeka na PiStorm sabirnicu (vidi aga_audio.c) */
         { extern void aga_audio_bus_service(void); aga_audio_bus_service(); }
 #endif
         if (housekeeper_enabled)
         {
+#if EMU68_HOUSEKEEPER_STATS
+            CheckStats();
+#endif
             uint32_t pin = LE32(*(gpio + 13));
             __m68k_state->INTF.IPL = (pin & (1 << PIN_IPL_ZERO)) ? 0 : 1;
 
@@ -940,6 +951,25 @@ struct WriteRequest *wr_buffer;
 volatile uint32_t wr_head;
 volatile uint32_t wr_tail;
 volatile unsigned char bus_lock = 0;
+
+/*
+    Set by wb_task() once it runs. Until then, and on every core other than the
+    m68k core (core 0), writes go directly to the bus. The ring is single producer,
+    so only the m68k core may push.
+*/
+volatile uint8_t wb_active = 0;
+
+static inline int wb_use(void)
+{
+    uint64_t mpidr;
+
+    if (!__atomic_load_n(&wb_active, __ATOMIC_ACQUIRE))
+        return 0;
+
+    __asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(mpidr));
+
+    return (mpidr & 3) == 0;
+}
 
 void wb_push(uint32_t address, uint32_t value, uint8_t size)
 {
@@ -1031,6 +1061,8 @@ void wb_task()
 #if PISTORM_WRITE_BUFFER
     kprintf("[WBACK] Write buffer activated\n");
 
+    __atomic_store_n(&wb_active, 1, __ATOMIC_RELEASE);
+
     while(1) {
         struct WriteRequest req = wb_peek();
 
@@ -1059,6 +1091,14 @@ void wb_task()
             ticksleep(CHIPSET_DELAY);
         }
 #endif
+        /*
+            With the PPC enabled, an empty ring hands the bus over to the core holding
+            ps_bus (see ps_bus_lock.h). GPIO is Device-nGnRE, so complete the posted
+            writes before the ring is seen empty.
+        */
+        if (globals.ppc_enable)
+            __asm__ volatile("dsb st" ::: "memory");
+
         __atomic_clear(&bus_lock, __ATOMIC_RELEASE);
 
         wb_pop();
@@ -1071,15 +1111,18 @@ void wb_task()
 void ps_write_8_nolock(unsigned int address, unsigned int data)
 {
 #if PISTORM_WRITE_BUFFER
-    if (address < 0xa00000)
+    if (wb_use())
     {
         wb_push(address, data, 1);
+        if (address >= 0xa00000)
+            wb_waitfree();
+        cache_invalidate_range(ICACHE, address, 1);
+        return;
     }
-    else {
-        wb_push(address, data, 1);
-        wb_waitfree();
-    }
-#else
+
+    /* Direct access must not overtake writes the m68k core has queued */
+    wb_waitfree();
+#endif
     ps_write_8_int(address, data);
 #if CIA_DELAY
     if (address >= 0xbf0000 && address <= 0xbfffff) {
@@ -1091,22 +1134,24 @@ void ps_write_8_nolock(unsigned int address, unsigned int data)
         ticksleep(CHIPSET_DELAY);
     }
 #endif
-#endif
     cache_invalidate_range(ICACHE, address, 1);
 }
 
 void ps_write_16_nolock(unsigned int address, unsigned int data)
 {
 #if PISTORM_WRITE_BUFFER
-    if (address < 0xa00000)
+    if (wb_use())
     {
         wb_push(address, data, 2);
+        if (address >= 0xa00000)
+            wb_waitfree();
+        cache_invalidate_range(ICACHE, address, 2);
+        return;
     }
-    else {
-        wb_push(address, data, 2);
-        wb_waitfree();
-    }
-#else
+
+    /* Direct access must not overtake writes the m68k core has queued */
+    wb_waitfree();
+#endif
     check_blit_active(address, 2);
     ps_write_16_int(address, data);
 #if CIA_DELAY
@@ -1119,22 +1164,24 @@ void ps_write_16_nolock(unsigned int address, unsigned int data)
         ticksleep(CHIPSET_DELAY);
     }
 #endif
-#endif
     cache_invalidate_range(ICACHE, address, 2);
 }
 
 void ps_write_32_nolock(unsigned int address, unsigned int data)
 {
 #if PISTORM_WRITE_BUFFER
-    if (address < 0xa00000)
+    if (wb_use())
     {
         wb_push(address, data, 4);
+        if (address >= 0xa00000)
+            wb_waitfree();
+        cache_invalidate_range(ICACHE, address, 4);
+        return;
     }
-    else {
-        wb_push(address, data, 4);
-        wb_waitfree();
-    }
-#else
+
+    /* Direct access must not overtake writes the m68k core has queued */
+    wb_waitfree();
+#endif
     check_blit_active(address, 4);
     ps_write_32_int(address, data);
 #if CIA_DELAY
@@ -1146,7 +1193,6 @@ void ps_write_32_nolock(unsigned int address, unsigned int data)
     if (address >= 0xa00000) {
         ticksleep(CHIPSET_DELAY);
     }
-#endif
 #endif
     cache_invalidate_range(ICACHE, address, 4);
 }
@@ -1250,8 +1296,10 @@ void putByte(void *io_base, char chr);
 static void __putc(void *data, char c)
 {
     (void)data;
-    putByte(data, c);
-    put_char(c);
+    if (c != 0) {
+        putByte(data, c);
+        put_char(c);
+    }
 }
 
 static uint32_t _seed;
@@ -1423,9 +1471,8 @@ void ps_buptest(unsigned int test_size, unsigned int maxiter)
 
     _seed = tmp;
 
-    kprintf_pc(__putc, NULL, "BUPTest with size %dK requested through commandline\n", test_size);
+    kprintf_pc(__putc, NULL, "BUPTest with size %dK requested through commandline\n", test_size / 1024);
 
-    test_size *= 1024;
     uint32_t frac = test_size / 16;
 
     uint8_t *garbage = tlsf_malloc(tlsf, test_size);
@@ -1593,12 +1640,12 @@ volatile char ps_bus_lock __attribute__((aligned(64)));
    back $FF/$00 from then on: the CIA couldn't be acknowledged, and the
    sandbox lost keyboard, timers and, at boot, the machine. */
 #if defined(AGA_PISTORM) && defined(AGA_PROBES)
-/* AGA-PISTORM test kernels: who waits for the bus and who holds it, per core
-   (0 = the 68k, 2 = the housekeeper and its audio-ring writes, 3 = the
-   chipset). Each core only adds to its own slots, inside the lock; the
-   chipset core reads them once a frame (aga_glue.c, bus_* counters). Asked
-   for by the PiStorm16's choke: the chipset keeps time there, so the 68k is
-   the suspect, and on that board every CIA access it makes crosses the bus. */
+/* AGA-STORM testni kerneli: tko čeka sabirnicu i tko ju drži, po jezgri
+   (0 = 68k, 2 = housekeeper i njegovi audio-ring upisi, 3 =
+   chipset). Svaka jezgra dodaje samo u svoje slotove, unutar locka;
+   chipset jezgra ih čita jednom po slici (aga_glue.c, bus_* brojači). Zatraženo
+   zbog PiStorm16ovog zagušenja: chipset tamo drži vrijeme, pa je 68k
+   sumnjivac, a na toj ploči svaki njegov CIA pristup prelazi sabirnicu. */
 volatile uint64_t ps_bus_wait_ticks[4], ps_bus_hold_ticks[4], ps_bus_wait_max[4];
 volatile uint32_t ps_bus_count[4];
 static uint64_t ps_bus_hold_t0[4];

@@ -99,12 +99,15 @@ int frf_xhci_host_hid_poll(void *data, uint32_t length, uint32_t *actual);
 /* R80 ARM CPU1 native multi-HID service: up to four concurrently polled
  * interrupt-IN endpoints behind Pi4 VL805 internal USB2 hub. */
 uint32_t frf_xhci_host_native_count(void);
+void frf_xhci_host_pad_resync(void);
 int frf_xhci_host_native_info(uint32_t index,uint32_t *proto,uint32_t *iface);
 int frf_xhci_host_native_identity(uint32_t index,uint32_t *vid,
                                   uint32_t *pid,uint32_t *report_desc_length);
 int frf_xhci_host_native_control(uint32_t index,
         uint8_t request_type,uint8_t request,uint16_t value,uint16_t ifnum,
         void *data,uint16_t length,int direction_in,uint32_t *actual);
+/* the ROM's USB stack takes the controller over */
+void frf_xhci_host_stop(void);
 int frf_xhci_host_native_poll_any(void *dst,uint32_t capacity,
         uint32_t *actual,uint32_t *device,uint32_t *protocol);
 /* R96 Switch Pro 057e:2009 USB init, before async HID polling starts. */
@@ -120,6 +123,19 @@ int frf_xhci_host_control(uint8_t request_type, uint8_t request,
                           uint16_t value, uint16_t index,
                           void *data, uint16_t length, int direction_in,
                           uint32_t *actual);
+/* R111: registered boot-present mass-storage slot survives HID enumeration.
+ * Exclusively CPU1: one BOT transport (no hotplug or writes). */
+uint32_t frf_xhci_host_msc_slot(void);
+/* R133: each physical BOT interface owns an independent slot and xHCI
+ * transfer-ring pair; LUN selection occurs in the SCSI CBW on CPU1. */
+uint32_t frf_xhci_host_msc_count(void);
+uint32_t frf_xhci_host_msc_slot_at(uint32_t index);
+uint32_t frf_xhci_host_msc_max_lun(uint32_t index);
+int frf_xhci_host_msc_bulk_in(uint32_t index,void *data,
+                              uint32_t length,uint32_t *actual);
+int frf_xhci_host_msc_bulk_out(uint32_t index,const void *data,
+                               uint32_t length,uint32_t *actual);
+
 int frf_xhci_host_bulk_in(void *data, uint32_t length, uint32_t *actual);
 int frf_xhci_host_bulk_out(const void *data, uint32_t length, uint32_t *actual);
 
@@ -130,7 +146,7 @@ int frf_xhci_host_bulk_out(const void *data, uint32_t length, uint32_t *actual);
 
 
 /* FRF_CPU1_USB_HUB_SELFCONTAINED_V0_5_5: one-tier boot enumeration telemetry. */
-#define FRFXHCI_HUB_MAX_DEVICES 8U
+#define FRFXHCI_HUB_MAX_DEVICES 24U
 struct FRFXHCIHubDeviceInfo {
     uint32_t valid;
     uint32_t hub_port;

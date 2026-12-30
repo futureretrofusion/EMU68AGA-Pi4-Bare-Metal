@@ -11,22 +11,51 @@ enum { HID_PAGE_DESKTOP=1, HID_PAGE_BUTTON=9, HID_USAGE_JOYSTICK=4,
 struct Field { unsigned bit,size; int32_t lo,hi; unsigned valid; };
 struct Pad {
   unsigned valid,id,has_id;
-  unsigned button_offset,button_count,button_bits;
+  /* HID Button usages may be separate variable Input items, with
+   * constant padding or arbitrary ordering between them. A single
+   * contiguous offset/count silently loses B/X/Y on these pads. */
+  struct Field button[32]; /* indexed by HID Usage 1..32, not encounter */
+  unsigned button_count;
   unsigned shanwan,switch_pro;
   struct Field x,y,extra_x,extra_y,hat;
 };
-static struct Pad pads[4];
-static uint32_t pad_vid[4],pad_pid[4];
+static struct Pad pads[8];
+static uint32_t pad_vid[8],pad_pid[8];
+/* No USB button number guarantees a physical A/B/X/Y position.
+ * Each device may opt into its own Y direction and button selection.
+ * The default is standard HID Y (minimum=up) and 1/2/3. */
+struct PadProfile { unsigned invert_y,fire1,fire2,fire3; };
+static struct PadProfile pad_profiles[8];
+volatile uint32_t frf_r166_pad_raw_buttons[8];
+extern volatile uint32_t frf_r127_legacy_decoded_buttons;
+int frf_native_usb_pad_set_profile_for(unsigned index,int invert_y,
+                                      unsigned fire1,unsigned fire2,unsigned fire3)
+{
+  if(index>=8u || fire1>32u || fire2>32u || fire3>32u)return 0;
+  pad_profiles[index]=(struct PadProfile){invert_y!=0,fire1,fire2,fire3};
+  return 1;
+}
+static unsigned map_buttons(unsigned index,unsigned raw)
+{
+  const struct PadProfile *p=&pad_profiles[index];
+  unsigned mapped=0u;
+  if(p->fire1 && (raw&(1u<<(p->fire1-1u))))mapped|=1u;
+  if(p->fire2 && (raw&(1u<<(p->fire2-1u))))mapped|=2u;
+  if(p->fire3 && (raw&(1u<<(p->fire3-1u))))mapped|=4u;
+  return mapped;
+}
 
 void frf_native_usb_pad_set_identity_for(unsigned index,uint32_t vid,uint32_t pid)
 {
-  if(index>=4u)return;
+  if(index>=8u)return;
   pad_vid[index]=vid;pad_pid[index]=pid;
   pads[index].valid=0u;
+  pad_profiles[index]=(struct PadProfile){0u,1u,2u,3u};
+  frf_r166_pad_raw_buttons[index]=0u;
 }
 int frf_native_usb_pad_enable_switchpro_for(unsigned index)
 {
-  if(index>=4u || pad_vid[index]!=0x057eu || pad_pid[index]!=0x2009u)
+  if(index>=8u || pad_vid[index]!=0x057eu || pad_pid[index]!=0x2009u)
     return 0;
   pads[index]=(struct Pad){0};
   pads[index].valid=1u;
@@ -38,7 +67,7 @@ int frf_native_usb_pad_enable_switchpro_for(unsigned index)
 }
 int frf_native_usb_pad_enable_shanwan_for(unsigned index)
 {
-  if(index>=4u || pad_vid[index]!=0x2563u || pad_pid[index]!=0x0576u)return 0;
+  if(index>=8u || pad_vid[index]!=0x2563u || pad_pid[index]!=0x0576u)return 0;
   pads[index]=(struct Pad){0};
   pads[index].valid=1u;
   pads[index].shanwan=1u;
@@ -84,7 +113,7 @@ static int scale_axis(const struct Field *f,const uint8_t *bytes,unsigned len)
 int frf_native_usb_pad_set_descriptor_for(unsigned index,const uint8_t *b,unsigned len)
 {
   struct Pad out={0};
-  if(index>=4u || !b || len<8u || len>2048u) return 0;
+  if(index>=8u || !b || len<8u || len>2048u) return 0;
   /* Pi3 compatibility uses VID:PID-selected 10B Report ID1 layout.
      Report ID5 is a different HID mouse and must never be mapped to JOY1. */
   if(pad_vid[index]==0x2563u && pad_pid[index]==0x0576u)
@@ -146,11 +175,24 @@ int frf_native_usb_pad_set_descriptor_for(unsigned index,const uint8_t *b,unsign
         if(active_level && (v&1u)==0u) {
           if(!selected) {out.id=rid;out.has_id=rid!=0u;selected=1;}
           if(out.id==rid && (v&2u)!=0u) {
-            if(page==HID_PAGE_BUTTON && !out.button_count &&
-               rcount && rsize<=8u && rsize*rcount<=32u) {
-              out.button_offset=base;
-              out.button_count=rcount;
-              out.button_bits=rsize;
+            if(page==HID_PAGE_BUTTON) {
+              /* HID variable Input: usage identity is what matters.
+               * Each field's bit offset advances with the report cursor,
+               * even when earlier/next inputs are constant padding.
+               * Duplicate usages cannot alias or clobber a prior field. */
+              for(unsigned i=0;i<rcount;i++) {
+                unsigned usage=i<u_count?usages[i]:
+                               (umin && umin+i<=umax?umin+i:0u);
+                if(usage>=1u && usage<=32u &&
+                   !out.button[usage-1u].valid) {
+                  struct Field *f=&out.button[usage-1u];
+                  f->bit=base+i*rsize;
+                  f->size=rsize;
+                  f->lo=lo;f->hi=hi;
+                  f->valid=1u;
+                  ++out.button_count;
+                }
+              }
             }
             if(page==HID_PAGE_DESKTOP) {
               for(unsigned i=0;i<rcount;i++) {
@@ -178,8 +220,8 @@ int frf_native_usb_pad_set_descriptor_for(unsigned index,const uint8_t *b,unsign
     }
   }
   if(!selected || (!out.x.valid && !out.y.valid && !out.hat.valid &&
-                    !out.extra_x.valid && !out.extra_y.valid) ||
-     out.button_bits>8u) return 0;
+                    !out.extra_x.valid && !out.extra_y.valid))
+    return 0;
   out.valid=1u;
   pads[index]=out;
   return 1;
@@ -190,7 +232,7 @@ int frf_native_usb_pad_set_descriptor(const uint8_t *b,unsigned len)
 }
 int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
 {
-  if(index>=4u || !pads[index].valid || !b || !len || len>64u) return 0;
+  if(index>=8u || !pads[index].valid || !b || !len || len>64u) return 0;
   const struct Pad *pad=&pads[index];
   if(pad->switch_pro) {
     /* Nintendo USB 057e:2009, reports 0x30 and 0x21 share the same
@@ -205,15 +247,20 @@ int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
       uint32_t ry=((uint32_t)b[10]>>4u)|((uint32_t)b[11]<<4u);
       int dx=((b[5]&0x04u)?127:0)-((b[5]&0x08u)?127:0);
       int dy=((b[5]&0x01u)?127:0)-((b[5]&0x02u)?127:0);
-      unsigned buttons=((b[3]&(0x08u|0x01u))?1u:0u)|
+      /* Native Amiga has B1/B2/B3 only. Switch Pro physical face
+         button 4 (0x01) has NO native Amiga output; don't OR into B1. */
+      unsigned buttons=((b[3]&0x08u)?1u:0u)|
                        ((b[3]&0x04u)?2u:0u)|
                        ((b[3]&0x02u)?4u:0u);
       /* Forward sticks 0/1 and 2/3, plus digital D-pad. The same
          20 percent dead zone and Pi3 secondary-button mapping apply. */
+      /* R143: Pi4 analogue sticks previously sent vertical motion
+         inverted at JOY1DAT. Reverse L/R analogue Y only; the Switch
+         D-pad bits in dy retain their existing independent mapping. */
       frf_native_usb_pad_update_axes(((int)lx-2048)/16,
-                                    ((int)ly-2048)/16,
+                                    -(((int)ly-2048)/16),
                                     dx?dx:((int)rx-2048)/16,
-                                    dy?dy:((int)ry-2048)/16,
+                                    dy?dy:-(((int)ry-2048)/16),
                                     buttons,8);
       return 1;
     }
@@ -226,7 +273,7 @@ int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
                        ((b[1]&0x04u)?2u:0u)|
                        ((b[1]&0x02u)?4u:0u);
       frf_native_usb_pad_update_axes((int)((lx-32768)/256),
-                                    (int)((ly-32768)/256),
+                                    -(int)((ly-32768)/256),
                                     0,0,buttons,hat);
       return 1;
     }
@@ -241,8 +288,8 @@ int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
     unsigned buttons=(unsigned)b[1]|(((unsigned)b[2]&0x7fu)<<8);
     int hat=(b[3]&0x0fu);
     if(hat>7)hat=8;
-    frf_native_usb_pad_update_axes((int)b[4]-128,(int)b[5]-128,
-                                   (int)b[6]-128,(int)b[7]-128,
+    frf_native_usb_pad_update_axes((int)b[4]-128,128-(int)b[5],
+                                   (int)b[6]-128,128-(int)b[7],
                                    buttons,hat);
     return 1;
   }
@@ -253,11 +300,27 @@ int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
        ((uint64_t)fields[i]->bit+fields[i]->size>(uint64_t)len*8u))
       return 0;
   unsigned buttons=0;
-  if(pad->button_count) {
-    unsigned size=pad->button_count*pad->button_bits;
-    if(pad->button_offset+size>len*8u)return 0;
-    buttons=bits_get(b,len,pad->button_offset,size);
+  for(unsigned i=0;i<32u;i++) {
+    const struct Field *f=&pad->button[i];
+    if(!f->valid)continue;
+    if((uint64_t)f->bit+f->size>(uint64_t)len*8u)
+      return 0;  /* malformed/short report: no ghost fire */
+    /* Variable HID Buttons are logical values, NOT a packed ordinal.
+     * Map asserted HID Usage N into raw bit N-1 so a sparse layout
+     * cannot turn every nonzero value into button A / Fire 1. */
+    /* A real variable Button usage is boolean (logical min..max spans
+     * one). Some devices advertise a wide multi-value selector as one
+     * variable field, e.g. 8 bits 0..4; treating ANY nonzero selector
+     * as pressed was exactly a way to turn every face button into A.
+     * Do not invent a Fire1 mapping when this field is ambiguous. */
+    if((int64_t)f->hi-(int64_t)f->lo!=1)continue;
+    int32_t pressed=field_get(f,b,len);
+    if(pressed==f->hi)buttons|=1u<<i;
   }
+  /* HID logical Y increases downwards for ordinary USB joysticks.
+   * Previous unconditional negation reversed UP/DOWN on common pads.
+   * Preserve explicit Switch/ShanWan paths; per-device inversion can
+   * still be selected for hardware using the opposite convention. */
   int x=scale_axis(&pad->x,b,len),y=scale_axis(&pad->y,b,len);
   int hat=8;
   if(pad->hat.valid) {
@@ -266,7 +329,15 @@ int frf_native_usb_pad_report_for(unsigned index,const uint8_t *b,unsigned len)
     if(hat>7)hat=8;
   }
   int dx=scale_axis(&pad->extra_x,b,len),dy=scale_axis(&pad->extra_y,b,len);
-  frf_native_usb_pad_update_axes(x,y,dx,dy,buttons,hat);
+  if(pad_profiles[index].invert_y){y=-y;dy=-dy;}
+  /* An active digital hat has priority over analogue vertical noise;
+   * this avoids two contradictory directions being asserted together. */
+  if(hat>=0 && hat<8){y=0;dy=0;}
+  __atomic_store_n(&frf_r166_pad_raw_buttons[index],buttons,__ATOMIC_RELEASE);
+  frf_native_usb_pad_update_axes(x,y,dx,dy,map_buttons(index,buttons),hat);
+  /* Keep the original HID bitmap available to diagnostics even when
+   * a profile remaps face-button positions for native B1/B2/B3. */
+  __atomic_store_n(&frf_r127_legacy_decoded_buttons,buttons,__ATOMIC_RELEASE);
   return 1;
 }
 

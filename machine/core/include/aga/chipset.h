@@ -1,4 +1,4 @@
-/* AGA-PISTORM - portable AGA chipset core, public API.
+/* AGA-STORM — prenosiva AGA chipset jezgra, javni API.
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * The core is single-threaded by design: all entry points must be called with
@@ -33,9 +33,9 @@ extern "C" {
 #define AGA_OUT_H          286             /* lines 0x1A..0x137                 */
 #define AGA_MAX_HPOS       228
 #define AGA_MAX_VPOS       314
-#define AGA_LINE_CHANGES   512             /* max recorded register changes per line */
-#define AGA_PLANE_WORDS    40              /* uint64 words of planar data per plane per line (2560 bits) */
-#define AGA_MAX_BLOCKS     128             /* max fetch blocks per line (fetchstart 2 cck) */
+#define AGA_LINE_CHANGES   512             /* najviše zabilježenih promjena registara po retku */
+#define AGA_PLANE_WORDS    40              /* uint64 riječi planar podataka po ravnini po retku (2560 bitova) */
+#define AGA_MAX_BLOCKS     128             /* najviše fetch blokova po retku (fetchstart 2 cck) */
 
 typedef struct aga aga_t;
 
@@ -55,6 +55,9 @@ typedef struct aga_hooks {
        order). May be NULL. Last, so a positional initializer of the fields
        above leaves it NULL. */
     void     (*line_done)(void *user, int y, int page, const uint32_t *line);
+    /* Emulated floppy INDEX edge: caller must be lock-free (chipset can
+     * hold its own lock); host guest CIA-B consumes the queued event. */
+    void     (*disk_index)(void *user, int drive);
 } aga_hooks_t;
 
 typedef struct aga_config {
@@ -64,10 +67,11 @@ typedef struct aga_config {
     int render;             /* 0 = skip pixel rendering (headless timing only) */
     int weave;              /* 1 = interlaced frames woven, both fields at once (aga_set_weave) */
     int bright;             /* the picture's brightness in percent; 0 or 100 = the palette's own */
+    int machine;            /* 0 AGA, 1 ECS, 2 OCS: aga_set_machine */
     int gamma;              /* the picture's gamma: 0 Exact (the palette's own), 1 CRT, 2 Lighter */
 } aga_config_t;
 
-/* ---- lifecycle ------------------------------------------------------------ */
+/* ---- životni ciklus ------------------------------------------------------- */
 aga_t   *aga_create(uint8_t *chipram, uint32_t chipram_size, const aga_config_t *cfg);
 void     aga_destroy(aga_t *a);
 void     aga_set_hooks(aga_t *a, const aga_hooks_t *hooks);
@@ -87,10 +91,13 @@ void     aga_reset(aga_t *a);
 void     aga_set_ecs(aga_t *a, int on);
 void     aga_set_ecs_forced(aga_t *a, int on);   /* the user's "always ECS": never given up */
 int      aga_get_ecs(const aga_t *a);
-/* What an ECS Denise has seen of AGA this session, for the kernel log:
-   bit 0 an AGA fetch (FMODE, eight planes), bit 1 an AGA colour (LOCT, a
-   bank, BPLCON4), bit 2 24-bit colour pairs in two banks, bit 3 24-bit
-   pairs in bank 0 taken the AGA way; bit 7 the user's "always ECS". */
+/* What the whole machine has, from the next aga_reset() on: 0 AGA, 1 ECS, 2 OCS.
+   With ECS and OCS a program gets no AGA, whatever it asks for. */
+void     aga_set_machine(aga_t *a, int m);
+/* Što je ECS Denise vidjela od AGA u ovoj sesiji, za kernel log:
+   bit 0 AGA dohvaćanje (FMODE, osam ravnina), bit 1 AGA boja (LOCT,
+   banka, BPLCON4), bit 2 24-bitni parovi boja u dvije banke, bit 3 24-bitni
+   parovi u banci 0 uzeti na AGA način; bit 7 korisnikov "always ECS". */
 unsigned aga_ecs_signs(const aga_t *a);
 /* Forget those signs: what the OS drew before a game took the machine -
    WHDLoad's splash, by an AA graphics.library - says nothing about the game.
@@ -131,6 +138,8 @@ int      aga_tone_build(uint8_t lut[256], int percent, int gamma);
    for NTSC, $23 for PAL, whatever BEAMCON0 says. */
 void     aga_set_ntsc(aga_t *a, int on);
 int      aga_is_ntsc(const aga_t *a);
+/* Reset crystal, independent of BEAMCON0 geometry. */
+int      aga_is_ntsc_clock(const aga_t *a);
 
 /* ---- CPU side: custom register access ------------------------------------ */
 /* addr may be a full address (0xDFFxxx) or an offset (0..0x1FF). size = 1, 2 or 4. */
@@ -154,14 +163,26 @@ void     aga_run_frame(aga_t *a);              /* advance to the start of the ne
    bit 15 = 1 use the register instead of the automatic detection. */
 int      aga_native_active(const aga_t *a);
 int      aga_last_frame_display_lines(const aga_t *a);
-int      aga_last_frame_had_data(const aga_t *a);   /* any non-zero bitplane fetch in the last frame */
-/* the display window on the last frame's lines with a picture: hires pixels
-   [x0, x1) and lines y0..y1 of the AGA_OUT_W x AGA_OUT_H frame (x may lie
-   outside it); 0 when no line had one */
+int      aga_last_frame_had_data(const aga_t *a);   /* bilo koje bitplane dohvaćanje različito od nule u posljednjem frameu */
+/* prikazno okno na retcima posljednjeg framea sa slikom: hires pikseli
+   [x0, x1) i retci y0..y1 framea AGA_OUT_W x AGA_OUT_H (x može ležati
+   izvan njega); 0 kad nijedan redak nije imao okno */
 int      aga_last_frame_window(const aga_t *a, int *x0, int *x1, int *y0, int *y1);
 uint32_t aga_blit_count(const aga_t *a);            /* blits started since reset */
 void     aga_audio_stats(const aga_t *a, uint32_t *on, uint32_t *words, uint32_t *nz);  /* 4 each */
 void     aga_audio_set_mask(aga_t *a, int mask);    /* bit n: mix channel n */
+void aga_audio_set_voices(aga_t *a, int on, const int32_t gl[4], const int32_t gr[4]);
+typedef struct aga_voice {
+    uint32_t lc;                   /* AUDxLC */
+    uint16_t len, per;             /* AUDxLEN, AUDxPER */
+    uint8_t  vol;                  /* AUDxVOL, 0-64 */
+    uint8_t  flags;                /* AGA_VOICE_* */
+} aga_voice_t;
+#define AGA_VOICE_DMA   1          /* njegov DMA je uključen */
+#define AGA_VOICE_PLAYS 2          /* Paulin state machine ga vrti */
+#define AGA_VOICE_HEARD 4          /* ne modulira drugi glas */
+#define AGA_VOICE_MIXED 8          /* nije maskiran (aga_audio_set_mask) */
+int      aga_audio_voices(aga_t *a, uint32_t *out, int max, aga_voice_t info[4]);
 void     aga_audio_triggers(const aga_t *a, uint32_t *out, int *count);  /* 32 x 6 */
 void     aga_audio_volstats(const aga_t *a, uint32_t *wr, uint32_t *nz, uint32_t *dmaoff);
 void     aga_audio_wrapstats(const aga_t *a, uint32_t *wrap, uint32_t *irq);
@@ -179,6 +200,7 @@ int      aga_get_ipl(const aga_t *a);
 int      aga_get_vpos(const aga_t *a);
 int      aga_get_hpos(const aga_t *a);
 int      aga_frame_count(const aga_t *a);
+uint32_t aga_last_frame_cck(const aga_t *a);
 int      aga_lines_per_frame(const aga_t *a);
 int      aga_cycles_per_line(const aga_t *a);     /* this line's: NTSC lines alternate 227 and 228 */
 /* Last completed frame, AGA_OUT_W x AGA_OUT_H, 0x00RRGGBB. */
@@ -207,6 +229,8 @@ int      aga_audio_steps(aga_t *a, aga_step_t *out, int max, uint64_t *now);
 /* While any virtual disk is inserted the DSK* registers are emulated (real
    drives are unreachable); otherwise they are forwarded to ext_write/ext_read. */
 int      aga_disk_insert(aga_t *a, int drive, const uint8_t *adf, uint32_t size, int wprot); /* copies; 0 = ok */
+int      aga_disk_swap(aga_t *a, int drive, const uint8_t *adf, uint32_t size, int wprot); /* disk-change interval, copies */
+
 void     aga_disk_eject(aga_t *a, int drive);
 int      aga_disk_inserted(const aga_t *a, int drive);
 int      aga_disk_active(const aga_t *a);
@@ -214,7 +238,7 @@ const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *di
 /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */
 void     aga_disk_cia_prb(aga_t *a, uint8_t prb);
 int      aga_disk_cia_pra(aga_t *a, uint8_t *bits);
-uint8_t  aga_disk_cia_prb_mask(const aga_t *a);   /* SELx bits to keep high on the real CIA */
+uint8_t  aga_disk_cia_prb_mask(const aga_t *a);   /* SELx bitovi koje treba držati visoko na pravoj CIA */
 
 /* ---- state injection (snapshots) ----------------------------------------- */
 void     aga_set_color(aga_t *a, int index, uint32_t rgb);          /* palette entry 0..255 */
@@ -222,6 +246,19 @@ void     aga_set_color(aga_t *a, int index, uint32_t rgb);          /* palette e
    frame-start state: write-only registers are written, strobes skipped,
    SET/CLR registers loaded absolutely. Beam is reset to line 0. */
 void     aga_load_registers(aga_t *a, const uint16_t *regs);
+/* FRF port of AGA-STORM 1.123 core save states.
+ * Internal trusted state only: both CPU and chipset must be stopped by caller.
+ * Disk, Chip RAM, CIA and CPU state are separate. Framebuffer contents are
+ * not restored; presentation must be rearmed before resuming the live machine.
+ * Return 1 on success, 0 on validation failure, with no changes on failure. */
+size_t   aga_state_size(void);
+int      aga_state_save(const aga_t *a, void *dst, size_t bytes);
+int      aga_state_validate(const aga_t *a, const void *src, size_t bytes);
+int      aga_state_load(aga_t *a, const void *src, size_t bytes);
+uint16_t aga_state_intena(const aga_t *a);
+void aga_audio_snapshot_resync(aga_t *a);
+int aga_disk_dma_active(const aga_t *a);
+
 
 /* ---- DMA slot trace (build the core with -DAGA_TRACE) --------------------- */
 /* One entry per (line, colour clock) of the frame being drawn, laid out as
@@ -240,8 +277,8 @@ void     aga_load_registers(aga_t *a, const uint16_t *regs);
 
 typedef struct aga_slot {
     uint8_t  type;
-    uint16_t reg;      /* the register the access belongs to */
-    uint32_t addr;     /* chip address read or written */
+    uint16_t reg;      /* registar kojem pristup pripada */
+    uint32_t addr;     /* chip adresa čitana ili pisana */
 } aga_slot_t;
 
 /* NULL unless the core was built with AGA_TRACE. Valid until the next frame. */
@@ -251,6 +288,15 @@ const aga_slot_t *aga_dma_trace(const aga_t *a);
 /* Lock-free beam read: VPOSR/VHPOSR straight from vpos/hpos, no mutex. These
    are the hottest registers a game touches (every short delay is a beam wait),
    and serialising them against the chipset thread costs more than the read. */
+/* R148: independently selectable test-candidate beam path. */
+#ifndef FRF_R148_BEAM
+#define FRF_R148_BEAM 1
+#endif
+#ifndef FRF_R148_BEAM_PACING
+#define FRF_R148_BEAM_PACING 1
+#endif
+uint32_t aga_beam_word(const aga_t *a);
+uint32_t aga_beam_value(const aga_t *a, uint32_t bw, uint32_t reg, int size, uint32_t add_cck, int same_line);
 int      aga_is_beam_reg(uint32_t reg);
 uint32_t aga_peek_beam(const aga_t *a, uint32_t reg, int size);
 /* same, plus the colour clocks elapsed since the chipset thread last stepped,
@@ -268,8 +314,9 @@ uint32_t aga_peek_fetch_stat(const aga_t *a, int i);  /* 0 lines, 1 no window, 2
                                                          3 no planes, 4 too many, 5 fetched */
 void     aga_set_frame_skip(aga_t *a, int on);   /* skip drawing whole frames while the host is behind */
 uint32_t aga_frames_skipped(const aga_t *a);
-void     aga_set_render(aga_t *a, int on);   /* 0 = timing only, no pixels: for a board with no video output */   /* last value written to a register */
-uint32_t aga_peek_color(const aga_t *a, int index);     /* 24-bit palette entry 0..255 */
+void     aga_set_chip_size(aga_t *a, uint32_t size); /* 1.128; caller supplies power-of-two backed RAM */
+void     aga_set_render(aga_t *a, int on);   /* 0 = samo vrijeme, bez piksela: za ploču bez video izlaza */   /* zadnja vrijednost upisana u registar */
+uint32_t aga_peek_color(const aga_t *a, int index);     /* 24-bitni unos palete 0..255 */
 uint32_t aga_peek_bplpt(const aga_t *a, int plane);
 uint32_t aga_peek_copper_pc(const aga_t *a);
 void     aga_set_log(aga_t *a, void (*log)(void *user, const char *msg), void *user);
