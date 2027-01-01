@@ -95,20 +95,24 @@ int frf_folder_add(unsigned parent,const char *name)
     units[parent].flags|=FRF_UM_UNIT_FAT; ++units[parent].change;
     return 1;
 }
-/* the partitions of type 76, from the first sectors of a drive (in payload); written to only when an Amiga partition table is in it */
+/* the partitions of type 76, and FAT ones, from the first sectors of a drive (in payload); written to only when an Amiga partition table is in it */
 static void v_part76(uint32_t i)
 {
-    uint32_t at[4]={0,0,0,0},len[4]={0,0,0,0};
+    uint32_t at[4]={0,0,0,0},len[4]={0,0,0,0}; uint8_t fat[4]={0,0,0,0}; unsigned fats=0;
+    const unsigned rdb=units[i].flags&FRF_UM_UNIT_RDB;
     if(payload[510]!=0x55u || payload[511]!=0xaau)return;
     for(unsigned k=0;k<4u;k++){
         const uint8_t *e=payload+446u+16u*k;
-        if(e[4]!=0x76u)continue;
+        /* FAT ones too, where AmigaOS would not find them: fat95 takes a drive's first, and none behind an Amiga partition table */
+        fat[k]=e[4]==0x0bu||e[4]==0x0cu||e[4]==0x06u||e[4]==0x0eu;
+        if(fat[k]?!(rdb || fats++):e[4]!=0x76u||rdb)continue;
         at[k]=le32(e+8); len[k]=le32(e+12);
         if(!at[k] || at[k]>=units[i].cap || len[k]>units[i].cap-at[k])len[k]=0;
     }
     for(unsigned k=0;k<4u;k++)if(len[k])for(unsigned h=FRF_FILES_HDFS;h<V_PART76;h++)if(!vd[h].on){
         uint8_t cdb[10]; uint32_t rdsk=0;
         if(frf_hdf_begin(h,i) && frf_hdf_add(h,at[k],len[k]) && frf_hdf_end(h,1,0,0) && len[k]>=16u){
+            if(fat[k]){ vd[h].flags=(vd[h].flags&~FRF_UM_UNIT_RDB)|FRF_UM_UNIT_FAT|(units[i].flags&FRF_UM_UNIT_WRITE); break; }
             disk_cdb(cdb,0x28u,at[k],16u);
             if(bot(i,cdb,10u,payload,8192u,1))for(unsigned b=0;b<16u;b++)if(be32(payload+512u*b)==0x5244534bu)rdsk=1;
             if(rdsk)vd[h].flags|=FRF_UM_UNIT_WRITE;

@@ -133,20 +133,15 @@ static void detect_rdb(uint32_t i){
         }
     }
 #if defined(FRF_PI4_USB_MASS_RW)
-    /* R161: restore the historical writable USB0 FAT32/normal media path.
-     * The R142 RDB experiment accidentally made this an #else, so enabling
-     * safe RDB writes *disabled* ordinary USB FAT32 writes. Keep the legacy
-     * policy confined to physical unit0, never a secondary unscanned LUN.
-     * This decision is per-media and only after the READ10 detection scan. */
-    if(i==0u && u->scan_done && u->cap && !u->dead &&
+    /* Drives without an RDB (FAT32 and the like): each of them, once its first blocks could be read, as on the Pi 3. */
+    if(u->scan_done && u->cap && !u->dead &&
        !(u->flags&FRF_UM_UNIT_RDB)) {
         u->flags|=FRF_UM_UNIT_WRITE;
-        kprintf("[R161-MSC] USB0 FAT/normal RW enabled host%u LUN%u capacity%u\n",
-                u->host,u->lun,u->cap);
+        kprintf("[R161-MSC] unit%u FAT/normal RW enabled host%u LUN%u capacity%u\n",
+                i,u->host,u->lun,u->cap);
     }
 #if defined(FRF_PI4_RDB_WRITE_EXPERIMENTAL)
-    /* Independently enable only RDSK-verified RDB media. The option never
-     * changes USB0 FAT32 policy. Other non-RDB LUNs remain read-only. */
+    /* RDSK-verified RDB media have a switch of their own. */
     if((u->flags&FRF_UM_UNIT_RDB) && u->scan_done &&
        u->cap>16u && !u->dead) {
         u->flags|=FRF_UM_UNIT_WRITE;
@@ -155,7 +150,7 @@ static void detect_rdb(uint32_t i){
     }
 #endif
 #endif
-    if(!(u->flags&FRF_UM_UNIT_RDB))v_part76(i);                /* reads into payload: last */
+    v_part76(i);                /* reads into payload: last */
 }
 static void try_capacity(uint32_t i){
     if(i>=used_units)return;
@@ -376,7 +371,7 @@ void frf_pi4_um_service(void){
                     if(bot(index,cdb,10u,payload,bytes,0)){
                         rc=(int32_t)bytes; um_wrote(index);
                     }
-                    else kill_host(u->host); /* no retries of ambiguous writes */
+                    else if(u->bot_error!=6u)kill_host(u->host); /* no retries of ambiguous writes; 6: the drive said no (write-protected) */
                 }else rc=-30;
             }
         }

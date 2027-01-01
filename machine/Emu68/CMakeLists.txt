@@ -622,6 +622,7 @@ if(FRF_PI4_XHCI_HID)
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_xhci_host.c
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_xhci_compat.c
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_xhci_hid.c
+        ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_xhci_lend.c
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_native_usb_input.c
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_native_usb_pad.c
         ${CMAKE_SOURCE_DIR}/src/frf_xhci/frf_pi4_start_keys.c

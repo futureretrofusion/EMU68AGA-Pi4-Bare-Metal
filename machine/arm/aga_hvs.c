@@ -410,6 +410,13 @@ static int mbox_call_on(uint32_t *b, uint32_t bytes, int wait)
         __asm__ volatile("yield");
     }
     int rc = -1;
+    /* The firmware writes its answer in the first gigabyte only. With more memory this kernel lives above that (Pi 4, Pi 400)
+     * and every answer was lost: there the question goes through the page Emu68 asks from, 0x1000, whose end is free. */
+    uint32_t *const mine = b;
+    if (mmu_virt2phys((uintptr_t)b) >= 0x40000000u) {
+        b = (uint32_t *)0xffffff9000001c00;
+        for (uint32_t i = 0; i < bytes / 4; i++) b[i] = mine[i];
+    }
     uintptr_t phys = mmu_virt2phys((uintptr_t)b);
     uint32_t addr = (uint32_t)(phys & ~0xFu);
     uint64_t f; __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
@@ -426,6 +433,7 @@ static int mbox_call_on(uint32_t *b, uint32_t bytes, int wait)
     }
     arm_dcache_invalidate((uintptr_t)b, bytes);
     rc = (LE32(b[1]) == 0x80000000u) ? 0 : -1;
+    if (b != mine) for (uint32_t i = 0; i < bytes / 4; i++) mine[i] = b[i];
 out:
     __atomic_clear(&mbox_busy, __ATOMIC_RELEASE);
     return rc;
@@ -1709,6 +1717,11 @@ static void osd_mouse_text(char *buf);
 static void osd_link_text(char *buf);
 static int hud_temp = -1, hud_fps = -1, hud_mhz = -1;
 static uint32_t hud_thr;
+static const char *osd_scan_note(void)          /* why there are none on this screen */
+{
+    if (frame_woven) return "None on interlaced screens. Games show them.";
+    return dst_h < 2 * src_rows ? "None here: two rows to a line are needed." : 0;
+}
 #include "frf_menu.h"
 
 extern void aga_tone_get(int *bright, int *gamma, int *weave);   /* aga_glue.c */
@@ -1765,6 +1778,22 @@ static int osd_value(int item)
 }
 
 #include "frf_settings.h"
+/* the pixelvalve of the first HDMI port: 0x24 INTEN, 0x28 INTSTAT, bit 7 the end of the picture (VideoCore.card, vblank.c) */
+#define PV_HDMI             (ARM_PERIIOBASE + (hvs_gen == 4 ? 0x807000UL : 0x20a000UL))
+static int  vbg_on(void)  { return !!(reg_rd(PV_HDMI + 0x24) & 0x80u); }
+static void vbg_off(void) { reg_wr(PV_HDMI + 0x24, reg_rd(PV_HDMI + 0x24) & ~0x80u); reg_wr(PV_HDMI + 0x28, 0x80u); }
+static void vbg_set(void) { reg_wr(PV_HDMI + 0x24, reg_rd(PV_HDMI + 0x24) | 0x80u); }
+#include "frf_vblank_guard.h"
+static void vblank_guard(void)
+{
+    static uint64_t next, step;
+    extern uint32_t frf_exec_base(void);           /* aga_glue.c */
+    const uint64_t now = mbox_now();
+    if (now < next || !video_ok) return;
+    if (!step) { __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(step)); step /= 4000u; }
+    next = now + step;
+    vbg_service(frf_exec_base());
+}
 
 #ifdef FRF_PI4_XHCI_HID
 #define FRF_GW_ABSENT "Not in this kernel"
@@ -1815,7 +1844,16 @@ static void osd_link_text(char *p)
 #ifdef FRF_PI4_XHCI_HID
     osd_cat(p, "-");
 #else
-    extern volatile uint32_t frf_dwc2_stat[4];
+    extern volatile uint32_t frf_dwc2_stat[4], frf_usb_fault[3], frf_usb_fault_id;
+    if (frf_usb_fault[0] | frf_usb_fault[1] | frf_usb_fault[2]) {      /* a device in trouble comes first */
+        static const char hex[] = "0123456789ABCDEF";
+        const uint32_t id = frf_usb_fault_id;
+        for (int i = 28; i >= 0; i -= 4) { *p++ = hex[id >> i & 15]; if (i == 16) *p++ = ':'; }
+        p = osd_cat(p, " desc ");  p = osd_num(p, (int)(frf_usb_fault[0] % 1000u));
+        p = osd_cat(p, " stuck "); p = osd_num(p, (int)(frf_usb_fault[1] % 1000u));
+        p = osd_cat(p, " wait ");  osd_num(p, (int)(frf_usb_fault[2] % 1000u));
+        return;
+    }
     p = osd_cat(p, "lost "); p = osd_num(p, (int)(frf_dwc2_stat[0] % 100000u));
     p = osd_cat(p, " late "); p = osd_num(p, (int)(frf_dwc2_stat[1] % 100000u));
     p = osd_cat(p, " twice "); p = osd_num(p, (int)(frf_dwc2_stat[2] % 100000u));
@@ -1968,6 +2006,8 @@ static void osd_change(int item, int dir)
         if (!go_on) frf_vcia_guest_soft_reset_request();
         return;
     }
+    case OI_EARLY: { extern void frf_native_early_startup_now(void);      /* the ROM's own menu: a reset with both mouse buttons held */
+        osd_set_open(0); frf_native_early_startup_now(); frf_vcia_guest_soft_reset_request(); return; }
     case OI_ACT_PAUSE: { extern int frf_usb_may_pause(void); if (!frf_usb_may_pause()) return; }   /* AmigaOS brings the keys: nothing could end it */
         frf_pause(!frf_paused); return;
     case OI_INTERP:
@@ -2126,6 +2166,7 @@ void aga_osd_soft_reset(void)
 {
     osd_set_open(0);
     osd_saved=0;
+    game_over();
     osd_level=osd_row=osd_cat_row=0;
     hud_on=0;
     if (set_have) { set_phase = 1; set_touched = 0; set_seen = mbox_now(); hud_on = set_now.hud == 1; }
@@ -2144,6 +2185,9 @@ int aga_osd_is_open(void) { return osd_open; }
 static const char *osd_rate_note(void) { return rate_no; }
 void aga_osd_files(void)
 {
+    vblank_guard();
+    game_watch();
+    set_pump();
     set_picture();
     if (frf_off && !osd_open) { osd_show(-1); osd_dirty = 1; }    /* its window stays */
     if (frf_boot_menu_due()) { osd_show(OSD_CAT_START); osd_dirty = 1; }
@@ -2233,7 +2277,6 @@ void aga_osd_input(int in)
 void aga_osd_command(int v)
 {
     if (v == 0 || v == 1) hud_on = v;
-    if (v == 2) osd_save_req = 0;
     if (v >= 8 && v <= 11) {
         osd_mode = v & 3;
         if (!osd_mode) { osd_open = 0; hud_on = 0; }
@@ -2245,7 +2288,7 @@ void aga_osd_command(int v)
    brightness, gamma, flicker fixer */
 uint16_t aga_osd_info(int i)
 {
-    if (i == 0) return (uint16_t)((osd_save_req ? 1 : 0) | (hud_on ? 2 : 0) | (osd_open ? 4 : 0) | 8);   /* 8: word 9 je veličina */
+    if (i == 0) return (uint16_t)((hud_on ? 2 : 0) | (osd_open ? 4 : 0) | 8);   /* 8: word 9 je veličina */
     static const uint8_t item[10] = { 0, OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SCALE,
                                       OI_BRIGHT, OI_GAMMA, OI_FLICKER, OI_SIZE };
     if (i >= 1 && i <= 9) return (uint16_t)osd_value(item[i]);

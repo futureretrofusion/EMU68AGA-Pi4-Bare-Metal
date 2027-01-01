@@ -30,8 +30,12 @@ static void frf_usb_let_go(void)
     aga_virtual_mouse_update(0,0,0u);
     for(int p=0;p<2;p++){aga_virtual_joy_set(p,0u,0);aga_virtual_pad_buttons(p,0u);}
     frf_xhci_host_stop();
+    { extern void frf_xlend_begin(void); frf_xlend_begin(); }
     frf_usb_stop_done();
     for(;;){
+        extern void frf_xlend_step(void);
+        frf_xlend_step();                                      /* a game has the machine: the keys, mice and pads are ours */
+        if(__atomic_exchange_n(&frf_native_usb_arm_reset_pending,0u,__ATOMIC_ACQ_REL)){ extern void aga_reboot(int); aga_reboot(0); }
 #if defined(FRF_PI4_USB_MASS_RO)
         frf_pi4_um_service();                                  /* tells the Amiga's usbmass.device: no drives */
 #endif
@@ -39,7 +43,7 @@ static void frf_usb_let_go(void)
         frf_bt_poll();
 #endif
         frf_core1_service();
-        for(unsigned i=0;i<256u;i++)__asm__ volatile("yield");
+        for(unsigned i=0;i<64u;i++)__asm__ volatile("yield");
     }
 }
 extern volatile uint8_t frf_usb_host_start_allowed;
@@ -195,6 +199,7 @@ extern uint32_t frf_pi4_um_capacity(void);
 extern void frf_pi4_um_retry(uint64_t now,uint64_t hz);
 #endif
 static uint8_t pad_ready[8];
+#include "frf_xinput.h"
 int frf_r153c_pad_init(unsigned i,unsigned iface,int reconnect)
 {
     if(i>=8u)return 0;
@@ -206,6 +211,14 @@ int frf_r153c_pad_init(unsigned i,unsigned iface,int reconnect)
     frf_native_usb_pad_set_identity_for(i,vid,pid);
     frf_r91_last_pad_vidpid=((vid&0xffffu)<<16)|(pid&0xffffu);
     frf_r91_pad_desc_expected=report_len;
+    if(report_len==FRF_XINPUT_DESC) {
+        static const uint8_t led[3]={1u,3u,6u};                 /* light 1 on: it blinks until told */
+        pad_ready[i]=1u; ++frf_r91_pad_ready; frf_r91_pad_status=0x36u;
+        (void)frf_native_usb_pad_enable_x360_for(i);
+        (void)frf_xhci_host_native_interrupt_out(i,led,sizeof led);
+        kprintf("[PAD] slot%u Xbox 360 pad %04x:%04x\n",i,vid,pid);
+        return 1;
+    }
     /* Pi3 USPi reads precisely wReportDescriptorLength from the
      * selected interface's HID descriptor, NOT a fixed 512B. */
     uint32_t wanted=report_len;
