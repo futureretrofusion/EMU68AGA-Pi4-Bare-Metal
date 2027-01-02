@@ -9,22 +9,38 @@
 It integrates Emu68 and the AGA-Storm (formerly AGA-PiStorm) virtual chipset with our own USB, Bluetooth and menu for the Pi 4.
 No Amiga and no PiStorm adapter are needed, and there is no Linux under it.
 
-## Latest version: 1.129-Pi4 RC64 (experimental)
+## Latest version: 1.129-Pi4 RC68 (experimental)
 
 > **This is an experimental test version.** Expect faults, keep a backup of your SD card and keep your old kernel to go back to.
 > We need people to test it: please
 > [report what works and what does not](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/issues).
 
-**[Download the kernel](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/releases/tag/v1.129-Pi4-RC64)** | **[Source of this version](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/tree/v1.129-Pi4-RC64)** | **[Installing](docs/INSTALL_RC64.md)**
+**[Download the kernel](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/releases/tag/v1.129-Pi4-RC68)** | **[Source of this version](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/tree/v1.129-Pi4-RC68)** | **[Installing](docs/INSTALL_RC68.md)**
 
 | Part | Version |
 |---|---|
-| EMU68AGA Bare Metal (our software) | 1.129-Pi4 RC64, 1 January 2027 |
+| EMU68AGA Bare Metal (our software) | 1.129-Pi4 RC68, 2 January 2027 |
 | Emu68, the processor | **26.0**, by Michal Schulz and contributors |
 | AGA-Storm, the chipset | **1.129**, selected parts, by Astair86 |
 | PowerPC | from Emu68 26.0, `powerpc.library` 17.15 |
 
-**Fixed since RC53**
+**New since RC64**
+
+- **Check for updates**: F12 > System > **Check for updates** looks for a newer version here on GitHub, shows what is new and can
+  install it. It looks only when you ask. The download is checked against GitHub's checksum, your old kernel stays on the card, and
+  `config.txt` is kept as `config.before-update.txt`. It needs AmigaOS with a network connection and AmiSSL 5.
+- **Two joysticks on the GPIO pins**: plain 9-pin joysticks wired to the Pi, with up to three buttons. Switch them on in
+  F12 > Controllers. Wiring: [GPIO joysticks](docs/GPIO_JOYSTICKS.md).
+- **Hard disk files**: a page of their own in the menu, with a write-protect switch and eject for each .hdf.
+- **A larger menu window**.
+
+**Fixed since RC64**
+
+- **Neptune**: a Neptune setup saved on another machine no longer makes it drop the Pi's USB controller and lock up.
+- **PAL/NTSC, Shape and Look** are right from power-on, not only after a warm reset. Your saved picture settings also win over
+  those a start-up script sets.
+
+**Fixed in RC64**
 
 - **PowerPC with Kickstart 3.1** no longer crashes at start-up (alert 8000 0006). The PowerPC library called an exec function,
   `NewMinList()`, that Kickstart 3.1 does not have.
@@ -38,7 +54,7 @@ No Amiga and no PiStorm adapter are needed, and there is no Linux under it.
 - **Every FAT32 USB drive can be written to**, not only the first one.
 - **Pi clock and temperature** are shown on models with more than 1 GB too, the Pi 400 among them.
 
-**New since RC53**
+**New in RC64**
 
 - **Early Startup**: press Ctrl + Shift + F12 just after a reset, or choose F12 > Start-up > **Early Startup menu**. Before, the
   keys counted only in the moment before AmigaOS started.
@@ -53,9 +69,9 @@ No Amiga and no PiStorm adapter are needed, and there is no Linux under it.
 - **USB drives**: floppy images, .hdf drives, 0x76 partitions, and starting AmigaOS from a folder on the drive.
 - **Save states** for WHDLoad games, pause, and safe switching off.
 
-RC63, the test version before this one, starts and runs on a real Pi 4. The single fixes still need reports from testers: see the
-[release notes](RELEASE_NOTES_v1.129-Pi4-RC64.md) and the [known issues](KNOWN_ISSUES.md).
-How to build it is in [docs/BUILD_1.129-Pi4-RC64.md](docs/BUILD_1.129-Pi4-RC64.md).
+This version runs on our own hardware. What still needs reports from testers is in the
+[release notes](RELEASE_NOTES_v1.129-Pi4-RC68.md) and the [known issues](KNOWN_ISSUES.md).
+How to build it is in [docs/BUILD_1.129-Pi4-RC68.md](docs/BUILD_1.129-Pi4-RC68.md).
 
 ### Keys
 
@@ -71,8 +87,8 @@ How to build it is in [docs/BUILD_1.129-Pi4-RC64.md](docs/BUILD_1.129-Pi4-RC64.m
 
 ## The source in this repository
 
-The complete source of 1.129-Pi4 RC64 is under its
-[tag](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/tree/v1.129-Pi4-RC64). The `machine` folder on this page is
+The complete source of 1.129-Pi4 RC68 is under its
+[tag](https://github.com/futureretrofusion/EMU68AGA-Pi4-Bare-Metal/tree/v1.129-Pi4-RC68). The `machine` folder on this page is
 the older R101 source, with its notes in [RELEASE_README.md](RELEASE_README.md). Installing with CaffeineOS, and
 `VideoCore.card` for RTG: [docs/CAFFEINEOS_INSTALL.md](docs/CAFFEINEOS_INSTALL.md).
 
